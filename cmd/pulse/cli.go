@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 
 	"pulse/internal/model"
 	"pulse/internal/store"
+	"pulse/internal/xray"
 )
 
 const updateRepository = "AmiwrM/Pulse"
@@ -63,6 +65,7 @@ func managementHelp(agent bool) string {
 	if agent {
 		extra = ""
 	}
+	extra += "  " + command + " xray update     update the Pulse-owned Xray core (system Xray untouched)\n"
 	return fmt.Sprintf(`%s management commands:
 
   %s start             start the service
@@ -127,6 +130,8 @@ func handleManagementCLI(args []string) bool {
 		return handleUninstall(rest[1:], agentTarget)
 	case "port":
 		return handlePort(rest[1:], agentTarget)
+	case "xray":
+		return handleXrayCommand(rest[1:], agentTarget)
 	case "version", "--version", "-v":
 		fmt.Printf("%s %s\n", appletDisplayName(os.Args[0]), version)
 		return true
@@ -358,6 +363,7 @@ func handleUpdate(args []string, defaultAgent bool) bool {
 	fmt.Printf("Pulse binary updated%s.\n", newVersion)
 	if !agent {
 		ensurePanelPortHelper()
+		ensurePanelXrayHelper()
 	}
 	if noRestart {
 		fmt.Println("Service restart skipped (--no-restart).")
@@ -406,6 +412,116 @@ WantedBy=multi-user.target
 	_ = exec.Command("systemctl", "enable", "--now", "pulse-port.path").Run()
 }
 
+// ensurePanelXrayHelper mirrors the port helper for manual Xray core updates:
+// the panel asks via a request file and a root path unit runs `pulse xray update`.
+func ensurePanelXrayHelper() {
+	if !fileExists("/etc/systemd/system/pulse.service") || fileExists("/etc/systemd/system/pulse-xray.path") {
+		return
+	}
+	const service = `[Unit]
+Description=Apply a Pulse Xray core update requested from the UI
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'f=/var/lib/pulse/xray-update-request; r=/var/lib/pulse/xray-update-result.json; test -f "$f" || exit 0; v=$(head -c 64 "$f" | tr -cd "A-Za-z0-9._-"); rm -f "$f"; test -n "$v" || v=latest; exec /usr/local/bin/pulse xray update --version "$v" --result-file "$r"'
+`
+	const pathUnit = `[Unit]
+Description=Watch for Pulse Xray update requests
+
+[Path]
+PathChanged=/var/lib/pulse/xray-update-request
+Unit=pulse-xray.service
+
+[Install]
+WantedBy=multi-user.target
+`
+	if err := os.WriteFile("/etc/systemd/system/pulse-xray.service", []byte(service), 0644); err != nil {
+		return
+	}
+	if err := os.WriteFile("/etc/systemd/system/pulse-xray.path", []byte(pathUnit), 0644); err != nil {
+		return
+	}
+	_ = exec.Command("systemctl", "daemon-reload").Run()
+	_ = exec.Command("systemctl", "enable", "--now", "pulse-xray.path").Run()
+}
+
+func handleXrayCommand(args []string, defaultAgent bool) bool {
+	if len(args) == 0 || strings.EqualFold(args[0], "help") || args[0] == "--help" || args[0] == "-h" {
+		fmt.Println("Usage: pulse xray update [--version latest|vX.Y.Z] [--result-file PATH]")
+		return true
+	}
+	if !strings.EqualFold(args[0], "update") {
+		fmt.Fprintf(os.Stderr, "Unknown xray command: %s\n", args[0])
+		return true
+	}
+	fs := flag.NewFlagSet("xray update", flag.ContinueOnError)
+	var release, resultFile string
+	var jsonOut bool
+	fs.StringVar(&release, "version", "latest", "Xray release version or latest")
+	fs.StringVar(&resultFile, "result-file", "", "write a JSON result to this path")
+	fs.BoolVar(&jsonOut, "json", false, "print the result as JSON")
+	fs.Usage = func() {
+		fmt.Println("Usage: pulse xray update [--version latest|vX.Y.Z] [--result-file PATH] [--json]")
+	}
+	if ok, err := parseCommandFlags(fs, args[1:]); !ok {
+		if errors.Is(err, flag.ErrHelp) {
+			return true
+		}
+		return true
+	}
+	if err := requireRoot(); err != nil {
+		cliExit(err)
+	}
+	release = strings.TrimSpace(release)
+	if release == "" {
+		release = "latest"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	writeResult := func(res xray.UpdateResult) {
+		if strings.TrimSpace(resultFile) == "" {
+			return
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			return
+		}
+		dir := filepath.Dir(resultFile)
+		_ = os.MkdirAll(dir, 0755)
+		tmp := resultFile + ".tmp"
+		if err := os.WriteFile(tmp, raw, 0644); err == nil {
+			_ = os.Rename(tmp, resultFile)
+		}
+	}
+	result, err := xray.UpdateXray(ctx, xray.UpdateOptions{
+		Version:    release,
+		TargetPath: xray.ManagedTargetPath(),
+	})
+	if err != nil {
+		failure := xray.UpdateResult{OK: false, At: time.Now().Unix(), Error: err.Error(), Message: err.Error()}
+		writeResult(failure)
+		if jsonOut {
+			raw, _ := json.Marshal(failure)
+			fmt.Println(string(raw))
+		} else {
+			fmt.Fprintf(os.Stderr, "Xray update failed: %v\n", err)
+		}
+		os.Exit(1)
+	}
+	writeResult(result)
+	if jsonOut {
+		raw, _ := json.Marshal(result)
+		fmt.Println(string(raw))
+	} else {
+		fmt.Printf("Xray updated to %s at %s (SHA256 verified).\n", result.Version, result.Path)
+		if result.PreviousVersion != "" {
+			fmt.Printf("Previous version: %s\n", result.PreviousVersion)
+		}
+		fmt.Println("System Xray services and binaries were not touched.")
+	}
+	return true
+}
+
 func handleUninstall(args []string, defaultAgent bool) bool {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	var agent, yes, purge bool
@@ -444,6 +560,9 @@ func handleUninstall(args []string, defaultAgent bool) bool {
 		_ = runSystemctl("disable", "pulse-port.path")
 		_ = os.Remove("/etc/systemd/system/pulse-port.path")
 		_ = os.Remove("/etc/systemd/system/pulse-port.service")
+		_ = runSystemctl("disable", "pulse-xray.path")
+		_ = os.Remove("/etc/systemd/system/pulse-xray.path")
+		_ = os.Remove("/etc/systemd/system/pulse-xray.service")
 		if purge {
 			_ = os.Remove("/etc/caddy/conf.d/pulse.caddy")
 			_ = os.Remove("/etc/pulse/pulse.env")

@@ -19,7 +19,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-INSTALLER_VERSION="1.9.0"
+INSTALLER_VERSION="1.10.0"
 REPO_SLUG="${PULSE_REPO:-AmiwrM/Pulse}"
 BRANCH="${PULSE_BRANCH:-main}"
 REPO_URL="https://github.com/${REPO_SLUG}"
@@ -561,12 +561,13 @@ install_xray() {
     return 0
   fi
 
-  local url
+  local url dgst_url want got
   if [[ "$XRAY_VERSION" == "latest" ]]; then
     url="${XRAY_DOWNLOAD_URL:-https://github.com/XTLS/Xray-core/releases/latest/download/${XRAY_ASSET}}"
   else
     url="${XRAY_DOWNLOAD_URL:-https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/${XRAY_ASSET}}"
   fi
+  dgst_url="${url}.dgst"
   log "Installing a Pulse-owned Xray ${XRAY_VERSION} copy (system Xray stays untouched)..."
   if ! curl -fsSL --retry 4 --retry-delay 2 "$url" -o "$TMPDIR_INSTALL/xray.zip"; then
     if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
@@ -576,6 +577,33 @@ install_xray() {
     warn "Could not download Xray from $url. Pulse will work, but real proxy tests will be disabled."
     return 0
   fi
+  if ! curl -fsSL --retry 4 --retry-delay 2 "$dgst_url" -o "$TMPDIR_INSTALL/xray.zip.dgst"; then
+    if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
+      warn "Could not download the Xray SHA256 digest; using the existing system Xray for temporary loopback checks."
+      return 0
+    fi
+    warn "Could not download the Xray SHA256 digest from $dgst_url; refusing to install the unverified archive."
+    return 0
+  fi
+  want="$(tr -d '\r' <"$TMPDIR_INSTALL/xray.zip.dgst" | awk '{l=tolower($0); if (l ~ /^[ \t]*sha2?-?256[ \t]*=/) {sub(/^[^=]*=/,"",l); gsub(/[ \t]/,"",l); print l; exit}}')"
+  if [[ ! "$want" =~ ^[0-9a-f]{64}$ ]]; then
+    if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
+      warn "The Xray digest file did not contain a valid SHA256 entry; using the existing system Xray."
+      return 0
+    fi
+    warn "The Xray digest file did not contain a valid SHA256 entry; refusing to install the archive."
+    return 0
+  fi
+  got="$(sha256sum "$TMPDIR_INSTALL/xray.zip" | awk '{print $1}' | tr 'A-F' 'a-f')"
+  if [[ "$got" != "$want" ]]; then
+    if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
+      warn "Xray archive checksum mismatch; using the existing system Xray instead."
+      return 0
+    fi
+    warn "Xray archive checksum mismatch (expected $want, got $got); refusing to install it."
+    return 0
+  fi
+  log "Xray archive SHA256 verified."
   if ! unzip -q "$TMPDIR_INSTALL/xray.zip" xray -d "$TMPDIR_INSTALL" 2>/dev/null; then
     unzip -q "$TMPDIR_INSTALL/xray.zip" -d "$TMPDIR_INSTALL" || return 0
   fi
@@ -699,9 +727,38 @@ UNIT
   systemctl enable --now pulse-port.path >/dev/null 2>&1 || true
 }
 
+# Allow the unprivileged panel to request a manual Xray core update. The path
+# unit runs the updater as root and writes the result where the panel can read
+# it. Only /usr/local/lib/pulse/xray is replaced; system Xray is never touched.
+write_xray_helper() {
+  cat >/etc/systemd/system/pulse-xray.service <<'UNIT'
+[Unit]
+Description=Apply a Pulse Xray core update requested from the UI
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'f=/var/lib/pulse/xray-update-request; r=/var/lib/pulse/xray-update-result.json; test -f "$f" || exit 0; v=$(head -c 64 "$f" | tr -cd "A-Za-z0-9._-"); rm -f "$f"; test -n "$v" || v=latest; exec /usr/local/bin/pulse xray update --version "$v" --result-file "$r"'
+UNIT
+  cat >/etc/systemd/system/pulse-xray.path <<'UNIT'
+[Unit]
+Description=Watch for Pulse Xray update requests
+
+[Path]
+PathChanged=/var/lib/pulse/xray-update-request
+Unit=pulse-xray.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 0644 /etc/systemd/system/pulse-xray.service /etc/systemd/system/pulse-xray.path
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now pulse-xray.path >/dev/null 2>&1 || true
+}
+
 # Start on loopback first; create the admin account before exposing the panel.
 write_unit "127.0.0.1:$PORT"
 write_port_helper
+write_xray_helper
 touch /etc/pulse/pulse.env
 if grep -qE '^PULSE_(PUBLIC_BASE_URL|XRAY_BIN)=' /etc/pulse/pulse.env 2>/dev/null; then
   sed -E '/^PULSE_(PUBLIC_BASE_URL|XRAY_BIN)=/d' /etc/pulse/pulse.env >"$TMPDIR_INSTALL/pulse.env"

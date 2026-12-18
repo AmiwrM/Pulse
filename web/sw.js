@@ -1,13 +1,13 @@
 /* Pulse PWA service worker */
-const VERSION = 'pulse-v1.9.0';
+const VERSION = 'pulse-v1.10.0';
 const SHELL = [
   '/',
   '/index.html',
-  '/assets/app.css?v=24',
-  '/assets/app.js?v=24',
-  '/assets/charts.js?v=24',
-  '/assets/i18n.js?v=24',
-  '/assets/lang-boot.js?v=24',
+  '/assets/app.css?v=25',
+  '/assets/app.js?v=25',
+  '/assets/charts.js?v=25',
+  '/assets/i18n.js?v=25',
+  '/assets/lang-boot.js?v=25',
   '/fonts/IRANSansWebFaNum.woff2',
   '/fonts/IRANSansWebFaNum_Bold.woff2',
   '/fonts/IRANSansWebFaNum_Medium.woff2',

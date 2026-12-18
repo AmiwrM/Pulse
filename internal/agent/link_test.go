@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"pulse/internal/agentproto"
+	"pulse/internal/xray"
 )
 
 func TestRunnerWebSocketLinkAndRemoteCheck(t *testing.T) {
@@ -110,6 +111,40 @@ func TestRunnerWebSocketLinkAndRemoteCheck(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("agent WebSocket runner did not stop")
+	}
+}
+
+func TestRunnerHandlesXrayUpdateCommand(t *testing.T) {
+	runner := &agentRunner{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		xray:   xray.NewEngine("xray-not-installed"),
+	}
+	calledVersion := ""
+	runner.xrayUpdateFunc = func(ctx context.Context, version string) (string, error) {
+		calledVersion = version
+		return "Xray core updated to 26.12.1 at /usr/local/lib/pulse/xray", nil
+	}
+	events := make(chan agentproto.AgentEvent, 1)
+	send := func(ev *agentproto.AgentEvent) error {
+		events <- *ev
+		return nil
+	}
+	runner.handleCommand(context.Background(), &agentproto.PanelCommand{
+		Type: agentproto.CommandXrayUpdate, RequestID: "req-1", Version: "latest",
+	}, send)
+	select {
+	case ev := <-events:
+		if ev.Type != agentproto.EventCommandResult || ev.Command == nil {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+		if !ev.Command.OK || ev.Command.RequestID != "req-1" || ev.Command.Command != agentproto.CommandXrayUpdate {
+			t.Fatalf("unexpected command result: %+v", ev.Command)
+		}
+		if calledVersion != "latest" {
+			t.Fatalf("updater version = %q", calledVersion)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Xray update command result")
 	}
 }
 

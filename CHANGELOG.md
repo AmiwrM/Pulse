@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.10.0
+
+- Server cards now keep a stable creation order; online/offline updates never
+  reshuffle the list.
+- Added multi-select bulk commands for servers: restart, agent update and
+  Xray core update, with per-server results and audit logging.
+- Added manual **Update Xray Core** for the panel (root path-unit helper or
+  Docker root mode) and for agents over the live command channel. Updates
+  download the official XTLS release, verify its `.dgst` SHA256 digest,
+  validate the binary and atomically replace only `/usr/local/lib/pulse/xray`.
+  System Xray and VPN services are never touched. `pulse xray update` is also
+  available from the CLI.
+- Installers and Docker now verify the Xray release SHA256 digest before
+  installing Xray.
+- Added time-based manual data cleanup in Settings → System with row counts,
+  category selection and confirmation. It can purge app logs, notification
+  history, audit history, check history, agent metrics, daily summary and closed
+  incidents while preserving settings, monitors, agents, rules and active
+  incidents.
+- Notifications now support a server-side language (`fa`/`en`), separate
+  templates for Telegram, Web Push and webhook (falling back to the global
+  template), richer placeholders (`{link}`, `{channel}`, `{severity}`,
+  `{date}`, `{count}`, `{trigger}`), and HTML-safe Telegram message splitting.
+- Test notifications and stored notification details follow the selected
+  notification language.
+
 ## 1.9.0
 
 - Virtualizor traffic thresholds can use either used percentage or remaining

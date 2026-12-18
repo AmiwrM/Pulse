@@ -27,6 +27,7 @@ func (a *App) settingsView() map[string]any {
 		"vapid_public":          conf.VAPIDPublic,
 		"push_subscriptions":    pushCount,
 		"xray":                  a.xray.Status(),
+		"xray_update":           a.xrayUpdateView(),
 		"system": map[string]any{
 			"version":     a.cfg.Version,
 			"go_version":  runtime.Version(),
@@ -99,11 +100,32 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if v, ok := rawString(body, "telegram_chat_id"); ok {
 		next.TelegramChatID = strings.TrimSpace(v)
 	}
+	if v, ok := rawString(body, "notify_language"); ok {
+		next.NotifyLanguage = strings.ToLower(strings.TrimSpace(v))
+	}
 	if v, ok := rawString(body, "notify_title_template"); ok {
 		next.NotifyTitleTemplate = strings.TrimSpace(v)
 	}
 	if v, ok := rawString(body, "notify_body_template"); ok {
 		next.NotifyBodyTemplate = strings.TrimSpace(v)
+	}
+	if v, ok := rawString(body, "telegram_title_template"); ok {
+		next.TelegramTitleTemplate = strings.TrimSpace(v)
+	}
+	if v, ok := rawString(body, "telegram_body_template"); ok {
+		next.TelegramBodyTemplate = strings.TrimSpace(v)
+	}
+	if v, ok := rawString(body, "push_title_template"); ok {
+		next.PushTitleTemplate = strings.TrimSpace(v)
+	}
+	if v, ok := rawString(body, "push_body_template"); ok {
+		next.PushBodyTemplate = strings.TrimSpace(v)
+	}
+	if v, ok := rawString(body, "webhook_title_template"); ok {
+		next.WebhookTitleTemplate = strings.TrimSpace(v)
+	}
+	if v, ok := rawString(body, "webhook_body_template"); ok {
+		next.WebhookBodyTemplate = strings.TrimSpace(v)
 	}
 	if b, ok := rawBool(body, "webpush_enabled"); ok {
 		next.WebPushEnabled = b
@@ -126,6 +148,11 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	applySecret(body, "telegram_token", &next.TelegramToken)
 	applySecret(body, "webhook_secret", &next.WebhookSecret)
 	applySecret(body, "cloudflare_token", &next.CloudflareToken)
+
+	if next.NotifyLanguage != current.NotifyLanguage &&
+		(strings.TrimSpace(next.NotifyBodyTemplate) == "" || next.NotifyBodyTemplate == config.DefaultNotifyBodyTemplate(current.NotifyLanguage)) {
+		next.NotifyBodyTemplate = config.DefaultNotifyBodyTemplate(next.NotifyLanguage)
+	}
 
 	if err := validateSettings(&next); err != nil {
 		writeErr(w, 400, err.Error())
@@ -228,11 +255,39 @@ func validateSettings(s *config.Settings) error {
 			return fmt.Errorf("آدرس تست واقعی Xray معتبر نیست")
 		}
 	}
-	if len([]rune(s.NotifyTitleTemplate)) > 200 {
-		return fmt.Errorf("قالب عنوان اعلان طولانی است")
+	if s.NotifyLanguage == "" {
+		s.NotifyLanguage = "fa"
 	}
-	if len([]rune(s.NotifyBodyTemplate)) > 4000 {
-		return fmt.Errorf("قالب متن اعلان طولانی است")
+	if s.NotifyLanguage != "fa" && s.NotifyLanguage != "en" {
+		return fmt.Errorf("زبان اعلان معتبر نیست")
+	}
+	titleTemplates := []struct {
+		name  string
+		value string
+	}{
+		{"عنوان اعلان", s.NotifyTitleTemplate},
+		{"عنوان تلگرام", s.TelegramTitleTemplate},
+		{"عنوان Web Push", s.PushTitleTemplate},
+		{"عنوان وب‌هوک", s.WebhookTitleTemplate},
+	}
+	for _, item := range titleTemplates {
+		if len([]rune(item.value)) > 200 {
+			return fmt.Errorf("قالب %s طولانی است", item.name)
+		}
+	}
+	bodyTemplates := []struct {
+		name  string
+		value string
+	}{
+		{"متن اعلان", s.NotifyBodyTemplate},
+		{"متن تلگرام", s.TelegramBodyTemplate},
+		{"متن Web Push", s.PushBodyTemplate},
+		{"متن وب‌هوک", s.WebhookBodyTemplate},
+	}
+	for _, item := range bodyTemplates {
+		if len([]rune(item.value)) > 4000 {
+			return fmt.Errorf("قالب %s طولانی است", item.name)
+		}
 	}
 	return nil
 }

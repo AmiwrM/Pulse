@@ -25,6 +25,25 @@ type notifyEvent struct {
 	Extra   map[string]any
 }
 
+type notifyMessage struct {
+	Title string
+	Plain string
+	HTML  string
+	Link  string
+}
+
+func triggerSeverity(trigger string) string {
+	switch trigger {
+	case "down", "agent_offline":
+		return "critical"
+	case "up":
+		return "success"
+	case "degraded", "cert_expiring", "dns_mismatch", "cpu_high", "ram_high", "disk_high":
+		return "warning"
+	}
+	return "info"
+}
+
 func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
 	if ev.Trigger == "" {
 		return false
@@ -78,16 +97,8 @@ func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
 			}
 		}
 
-		title, plain, htmlBody, link := a.buildMessage(ev, conf)
-		title, plain, htmlBody = applyNotifyTemplate(conf, ev, title, plain, htmlBody)
-		severity := "warning"
-		switch ev.Trigger {
-		case "down", "agent_offline":
-			severity = "critical"
-		case "up":
-			severity = "success"
-		}
-
+		base := a.buildMessage(ev, conf)
+		severity := triggerSeverity(ev.Trigger)
 		channels := a.expandChannels(rule.Channels, conf, len(loadPush()) > 0)
 		if len(channels) == 0 {
 			continue
@@ -96,23 +107,28 @@ func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
 		sentThisRule := false
 
 		for _, channel := range channels {
+			rendered := renderNotifyMessage(conf, ev, channel, base)
 			var sendErr error
 			switch channel {
 			case "telegram":
-				sendErr = notify.SendTelegram(ctx, conf.TelegramToken, conf.TelegramChatID, htmlBody)
+				sendErr = notify.SendTelegram(ctx, conf.TelegramToken, conf.TelegramChatID, rendered.HTML)
 				a.logNotification(&model.NotificationLog{
 					At: now, Channel: "telegram", RuleName: rule.Name, Event: ev.Trigger,
-					Title: title, Body: plain, OK: sendErr == nil, Error: errString(sendErr),
+					Title: rendered.Title, Body: rendered.Plain, OK: sendErr == nil, Error: errString(sendErr),
 				})
 			case "webpush":
 				subs := loadPush()
 				if len(subs) == 0 {
-					sendErr = fmt.Errorf("هیچ مرورگری برای Web Push ثبت نشده است")
+					if notifyLanguage(conf) == "en" {
+						sendErr = fmt.Errorf("no browser is subscribed to Web Push")
+					} else {
+						sendErr = fmt.Errorf("هیچ مرورگری برای Web Push ثبت نشده است")
+					}
 				} else {
 					okCount := 0
 					var lastErr error
 					for _, sub := range subs {
-						err := pushSender.SendPush(ctx, sub, title, pushBody(plain), "pulse-"+ev.Trigger+"-"+eventID(ev), link)
+						err := pushSender.SendPush(ctx, sub, rendered.Title, pushBody(rendered.Plain), "pulse-"+ev.Trigger+"-"+eventID(ev), base.Link)
 						if err == notify.ErrGone {
 							_ = a.db.DeletePushSub(sub.Endpoint)
 							continue
@@ -126,23 +142,27 @@ func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
 					if okCount == 0 {
 						sendErr = lastErr
 						if sendErr == nil {
-							sendErr = fmt.Errorf("ارسال به هیچ مرورگری موفق نبود")
+							if notifyLanguage(conf) == "en" {
+								sendErr = fmt.Errorf("delivery to every browser failed")
+							} else {
+								sendErr = fmt.Errorf("ارسال به هیچ مرورگری موفق نبود")
+							}
 						}
 					}
 				}
 				a.logNotification(&model.NotificationLog{
 					At: now, Channel: "webpush", RuleName: rule.Name, Event: ev.Trigger,
-					Title: title, Body: plain, OK: sendErr == nil, Error: errString(sendErr),
+					Title: rendered.Title, Body: rendered.Plain, OK: sendErr == nil, Error: errString(sendErr),
 				})
 			case "webhook":
 				payload := map[string]any{
-					"event": ev.Trigger, "severity": severity, "title": title, "body": plain,
+					"event": ev.Trigger, "severity": severity, "title": rendered.Title, "body": rendered.Plain,
 					"at": now, "value": ev.Value, "monitor": ev.Monitor, "agent": ev.Agent,
 				}
 				sendErr = notify.SendWebhook(ctx, conf.WebhookURL, conf.WebhookSecret, payload)
 				a.logNotification(&model.NotificationLog{
 					At: now, Channel: "webhook", RuleName: rule.Name, Event: ev.Trigger,
-					Title: title, Body: plain, OK: sendErr == nil, Error: errString(sendErr),
+					Title: rendered.Title, Body: rendered.Plain, OK: sendErr == nil, Error: errString(sendErr),
 				})
 			}
 			if sendErr == nil {
@@ -233,38 +253,67 @@ func thresholdPass(rule model.Rule, ev notifyEvent) bool {
 	return true
 }
 
-func (a *App) buildMessage(ev notifyEvent, conf *config.Settings) (title, plain, htmlBody, link string) {
+func notifyLanguage(conf *config.Settings) string {
+	if conf != nil && strings.EqualFold(strings.TrimSpace(conf.NotifyLanguage), "en") {
+		return "en"
+	}
+	return "fa"
+}
+
+func (a *App) buildMessage(ev notifyEvent, conf *config.Settings) notifyMessage {
 	loc := loadLocation(conf.Timezone)
 	stamp := util.FormatDateTime(nowUnix(), loc)
-	link = "/#/dashboard"
+	en := notifyLanguage(conf) == "en"
+	msg := notifyMessage{Link: "/#/dashboard"}
+	if en {
+		msg.Link = "/#/dashboard"
+	}
 
 	if ev.Monitor != nil {
 		m := ev.Monitor
-		link = "/#/monitors"
+		msg.Link = "/#/monitors"
 		name := html.EscapeString(m.Name)
 		target := html.EscapeString(m.Target)
 		errText := html.EscapeString(truncateRunes(m.LastError, 240))
-		typeLabel := monitorTypeLabel(m.Type)
-		statusLabel := statusLabel(m.Status)
+		typeLabel := monitorTypeLabelLang(m.Type, notifyLanguage(conf))
+		status := statusLabelLang(m.Status, notifyLanguage(conf))
 		switch ev.Trigger {
 		case "down":
-			title = "🔴 قطع سرویس: " + m.Name
-			plain = fmt.Sprintf("%s (%s) از دسترس خارج شد.\nهدف: %s\nوضعیت: %s\nخطا: %s\nزمان: %s",
-				m.Name, typeLabel, m.Target, statusLabel, fallback(m.LastError, "بدون جزئیات"), stamp)
-			htmlBody = fmt.Sprintf("🔴 <b>قطع سرویس</b>\n\n<b>%s</b>\n🎯 نوع: %s\n🌐 هدف: <code>%s</code>\n📄 خطا: %s\n🕒 %s",
-				name, typeLabel, target, errText, util.FaDigits(stamp))
+			if en {
+				msg.Title = "🔴 Service Down: " + m.Name
+				msg.Plain = fmt.Sprintf("%s (%s) is unreachable.\nTarget: %s\nStatus: %s\nError: %s\nTime: %s",
+					m.Name, typeLabel, m.Target, status, fallback(m.LastError, "No details"), stamp)
+				msg.HTML = fmt.Sprintf("🔴 <b>Service Down</b>\n\n<b>%s</b>\n🎯 Type: %s\n🌐 Target: <code>%s</code>\n📄 Error: %s\n🕒 %s",
+					name, typeLabel, target, errText, stamp)
+			} else {
+				msg.Title = "🔴 قطع سرویس: " + m.Name
+				msg.Plain = fmt.Sprintf("%s (%s) از دسترس خارج شد.\nهدف: %s\nوضعیت: %s\nخطا: %s\nزمان: %s",
+					m.Name, typeLabel, m.Target, status, fallback(m.LastError, "بدون جزئیات"), stamp)
+				msg.HTML = fmt.Sprintf("🔴 <b>قطع سرویس</b>\n\n<b>%s</b>\n🎯 نوع: %s\n🌐 هدف: <code>%s</code>\n📄 خطا: %s\n🕒 %s",
+					name, typeLabel, target, errText, stamp)
+			}
 		case "up":
 			dur := ""
 			if ev.Extra != nil {
 				if sec, ok := ev.Extra["down_sec"].(int64); ok && sec > 0 {
-					dur = "\n⏳ مدت قطعی: " + util.HumanDuration(sec)
+					if en {
+						dur = "\n⏳ Downtime: " + humanDurationLang(sec, true)
+					} else {
+						dur = "\n⏳ مدت قطعی: " + util.HumanDuration(sec)
+					}
 				}
 			}
-			title = "🟢 بازیابی سرویس: " + m.Name
-			plain = fmt.Sprintf("%s دوباره در دسترس است.\nهدف: %s%s\nزمان: %s", m.Name, m.Target, stripTags(dur), stamp)
-			htmlBody = fmt.Sprintf("🟢 <b>بازیابی سرویس</b>\n\n<b>%s</b>\n🌐 هدف: <code>%s</code>%s\n🕒 %s",
-				name, target, strings.ReplaceAll(dur, "\n", "<br>"), util.FaDigits(stamp))
-			link = "/#/monitors"
+			if en {
+				msg.Title = "🟢 Service Recovered: " + m.Name
+				msg.Plain = fmt.Sprintf("%s is reachable again.\nTarget: %s%s\nTime: %s", m.Name, m.Target, stripTags(dur), stamp)
+				msg.HTML = fmt.Sprintf("🟢 <b>Service Recovered</b>\n\n<b>%s</b>\n🌐 Target: <code>%s</code>%s\n🕒 %s",
+					name, target, dur, stamp)
+			} else {
+				msg.Title = "🟢 بازیابی سرویس: " + m.Name
+				msg.Plain = fmt.Sprintf("%s دوباره در دسترس است.\nهدف: %s%s\nزمان: %s", m.Name, m.Target, stripTags(dur), stamp)
+				msg.HTML = fmt.Sprintf("🟢 <b>بازیابی سرویس</b>\n\n<b>%s</b>\n🌐 هدف: <code>%s</code>%s\n🕒 %s",
+					name, target, dur, stamp)
+			}
 		case "degraded":
 			warn := ""
 			if ev.Extra != nil {
@@ -275,19 +324,32 @@ func (a *App) buildMessage(ev notifyEvent, conf *config.Settings) (title, plain,
 			if warn == "" {
 				warn = m.LastError
 			}
-			title = "🟡 هشدار سرویس: " + m.Name
-			plain = fmt.Sprintf("%s در وضعیت هشدار است.\nهدف: %s\nدلیل: %s\nزمان: %s",
-				m.Name, m.Target, fallback(warn, "بدون جزئیات"), stamp)
-			htmlBody = fmt.Sprintf("🟡 <b>هشدار سرویس</b>\n\n<b>%s</b>\n🌐 هدف: <code>%s</code>\n📄 دلیل: %s\n🕒 %s",
-				name, target, html.EscapeString(truncateRunes(warn, 500)), util.FaDigits(stamp))
-			link = "/#/monitors"
+			if en {
+				msg.Title = "🟡 Service Warning: " + m.Name
+				msg.Plain = fmt.Sprintf("%s is in a warning state.\nTarget: %s\nReason: %s\nTime: %s",
+					m.Name, m.Target, fallback(warn, "No details"), stamp)
+				msg.HTML = fmt.Sprintf("🟡 <b>Service Warning</b>\n\n<b>%s</b>\n🌐 Target: <code>%s</code>\n📄 Reason: %s\n🕒 %s",
+					name, target, html.EscapeString(truncateRunes(warn, 500)), stamp)
+			} else {
+				msg.Title = "🟡 هشدار سرویس: " + m.Name
+				msg.Plain = fmt.Sprintf("%s در وضعیت هشدار است.\nهدف: %s\nدلیل: %s\nزمان: %s",
+					m.Name, m.Target, fallback(warn, "بدون جزئیات"), stamp)
+				msg.HTML = fmt.Sprintf("🟡 <b>هشدار سرویس</b>\n\n<b>%s</b>\n🌐 هدف: <code>%s</code>\n📄 دلیل: %s\n🕒 %s",
+					name, target, html.EscapeString(truncateRunes(warn, 500)), stamp)
+			}
 		case "cert_expiring":
 			days := int(ev.Value)
-			title = fmt.Sprintf("📜 گواهی SSL %s رو به انقضاست", m.Name)
-			plain = fmt.Sprintf("گواهی SSL %s تا %s روز دیگر منقضی می‌شود.\nهدف: %s\nزمان: %s", m.Name, util.FaDigits(fmt.Sprint(days)), m.Target, stamp)
-			htmlBody = fmt.Sprintf("📜 <b>هشدار انقضای گواهی</b>\n\n<b>%s</b>\n🌐 %s\n⏳ <b>%s روز</b> تا انقضا\n🕒 %s",
-				name, target, util.FaDigits(fmt.Sprint(days)), util.FaDigits(stamp))
-			link = "/#/monitors"
+			if en {
+				msg.Title = fmt.Sprintf("📜 SSL certificate for %s is expiring", m.Name)
+				msg.Plain = fmt.Sprintf("The SSL certificate for %s expires in %d days.\nTarget: %s\nTime: %s", m.Name, days, m.Target, stamp)
+				msg.HTML = fmt.Sprintf("📜 <b>Certificate Expiry Warning</b>\n\n<b>%s</b>\n🌐 %s\n⏳ <b>%d days</b> until expiry\n🕒 %s",
+					name, target, days, stamp)
+			} else {
+				msg.Title = fmt.Sprintf("📜 گواهی SSL %s رو به انقضاست", m.Name)
+				msg.Plain = fmt.Sprintf("گواهی SSL %s تا %s روز دیگر منقضی می‌شود.\nهدف: %s\nزمان: %s", m.Name, util.FaDigits(fmt.Sprint(days)), m.Target, stamp)
+				msg.HTML = fmt.Sprintf("📜 <b>هشدار انقضای گواهی</b>\n\n<b>%s</b>\n🌐 %s\n⏳ <b>%s روز</b> تا انقضا\n🕒 %s",
+					name, target, util.FaDigits(fmt.Sprint(days)), util.FaDigits(stamp))
+			}
 		case "dns_mismatch":
 			missing := ""
 			if ev.Extra != nil {
@@ -297,79 +359,172 @@ func (a *App) buildMessage(ev notifyEvent, conf *config.Settings) (title, plain,
 					}
 				}
 			}
-			title = "🌐 تغییر رکورد DNS: " + m.Name
-			plain = fmt.Sprintf("رکورد DNS %s با مقدار انتظار مطابقت ندارد.\nمقدار ناموجود: %s\nزمان: %s", m.Target, missing, stamp)
-			htmlBody = fmt.Sprintf("🌐 <b>اختلاف رکورد DNS</b>\n\n<b>%s</b>\n🌐 %s\n📄 مقدار ناموجود: <code>%s</code>\n🕒 %s",
-				name, target, html.EscapeString(missing), util.FaDigits(stamp))
-			link = "/#/monitors"
+			if en {
+				msg.Title = "🌐 DNS Record Changed: " + m.Name
+				msg.Plain = fmt.Sprintf("The DNS record for %s does not match the expected value.\nMissing value: %s\nTime: %s", m.Target, missing, stamp)
+				msg.HTML = fmt.Sprintf("🌐 <b>DNS Record Mismatch</b>\n\n<b>%s</b>\n🌐 %s\n📄 Missing value: <code>%s</code>\n🕒 %s",
+					name, target, html.EscapeString(missing), stamp)
+			} else {
+				msg.Title = "🌐 تغییر رکورد DNS: " + m.Name
+				msg.Plain = fmt.Sprintf("رکورد DNS %s با مقدار انتظار مطابقت ندارد.\nمقدار ناموجود: %s\nزمان: %s", m.Target, missing, stamp)
+				msg.HTML = fmt.Sprintf("🌐 <b>اختلاف رکورد DNS</b>\n\n<b>%s</b>\n🌐 %s\n📄 مقدار ناموجود: <code>%s</code>\n🕒 %s",
+					name, target, html.EscapeString(missing), stamp)
+			}
 		case "cpu_high", "ram_high", "disk_high":
-			label := map[string]string{"cpu_high": "CPU", "ram_high": "RAM", "disk_high": "دیسک"}[ev.Trigger]
-			title = fmt.Sprintf("⚠️ مصرف بالای %s: %s", label, m.Name)
-			plain = fmt.Sprintf("مصرف %s در %s به %s درصد رسیده است.\nزمان: %s", label, m.Name, util.FaDigits(fmt.Sprintf("%.1f", ev.Value)), stamp)
-			htmlBody = fmt.Sprintf("⚠️ <b>مصرف بالای %s</b>\n\n<b>%s</b>\n📈 مقدار: <b>%s٪</b>\n🕒 %s",
-				label, name, util.FaDigits(fmt.Sprintf("%.1f", ev.Value)), util.FaDigits(stamp))
-			link = "/#/servers"
+			label := resourceLabel(ev.Trigger, notifyLanguage(conf))
+			if en {
+				msg.Title = fmt.Sprintf("⚠️ High %s usage: %s", label, m.Name)
+				msg.Plain = fmt.Sprintf("%s usage on %s reached %.1f%%.\nTime: %s", label, m.Name, ev.Value, stamp)
+				msg.HTML = fmt.Sprintf("⚠️ <b>High %s Usage</b>\n\n<b>%s</b>\n📈 Value: <b>%.1f%%</b>\n🕒 %s",
+					label, name, ev.Value, stamp)
+			} else {
+				msg.Title = fmt.Sprintf("⚠️ مصرف بالای %s: %s", label, m.Name)
+				msg.Plain = fmt.Sprintf("مصرف %s در %s به %s درصد رسیده است.\nزمان: %s", label, m.Name, util.FaDigits(fmt.Sprintf("%.1f", ev.Value)), stamp)
+				msg.HTML = fmt.Sprintf("⚠️ <b>مصرف بالای %s</b>\n\n<b>%s</b>\n📈 مقدار: <b>%s٪</b>\n🕒 %s",
+					label, name, util.FaDigits(fmt.Sprintf("%.1f", ev.Value)), util.FaDigits(stamp))
+			}
+			msg.Link = "/#/servers"
 		default:
-			title = "رویداد " + m.Name
-			plain = fmt.Sprintf("%s — %s", m.Name, m.Target)
-			htmlBody = fmt.Sprintf("<b>%s</b>\n%s", name, target)
+			if en {
+				msg.Title = "Event " + m.Name
+			} else {
+				msg.Title = "رویداد " + m.Name
+			}
+			msg.Plain = fmt.Sprintf("%s — %s", m.Name, m.Target)
+			msg.HTML = fmt.Sprintf("<b>%s</b>\n%s", name, target)
 		}
-		return
+		return msg
 	}
 
 	if ev.Agent != nil {
 		ag := ev.Agent
-		link = "/#/servers"
+		msg.Link = "/#/servers"
 		name := html.EscapeString(ag.Name)
 		lastSeen := util.FormatDateTime(ag.LastSeen, loc)
 		switch ev.Trigger {
 		case "agent_offline":
-			title = "📡 ایجنت آفلاین شد: " + ag.Name
-			plain = fmt.Sprintf("ارتباط سرور %s قطع شده است.\nآخرین گزارش: %s\nهاست: %s", ag.Name, lastSeen, ag.Hostname)
-			htmlBody = fmt.Sprintf("📡 <b>قطع ارتباط ایجنت</b>\n\n<b>%s</b>\n🖥 %s\n🕒 آخرین گزارش: %s",
-				name, html.EscapeString(ag.Hostname), util.FaDigits(lastSeen))
-			link = "/#/servers"
+			if en {
+				msg.Title = "📡 Agent Offline: " + ag.Name
+				msg.Plain = fmt.Sprintf("Connection to server %s was lost.\nLast report: %s\nHost: %s", ag.Name, lastSeen, ag.Hostname)
+				msg.HTML = fmt.Sprintf("📡 <b>Agent Disconnected</b>\n\n<b>%s</b>\n🖥 %s\n🕒 Last report: %s",
+					name, html.EscapeString(ag.Hostname), lastSeen)
+			} else {
+				msg.Title = "📡 ایجنت آفلاین شد: " + ag.Name
+				msg.Plain = fmt.Sprintf("ارتباط سرور %s قطع شده است.\nآخرین گزارش: %s\nهاست: %s", ag.Name, lastSeen, ag.Hostname)
+				msg.HTML = fmt.Sprintf("📡 <b>قطع ارتباط ایجنت</b>\n\n<b>%s</b>\n🖥 %s\n🕒 آخرین گزارش: %s",
+					name, html.EscapeString(ag.Hostname), util.FaDigits(lastSeen))
+			}
 		case "cpu_high", "ram_high", "disk_high":
-			label := map[string]string{"cpu_high": "CPU", "ram_high": "RAM", "disk_high": "دیسک"}[ev.Trigger]
-			title = fmt.Sprintf("⚠️ مصرف بالای %s: %s", label, ag.Name)
-			plain = fmt.Sprintf("مصرف %s سرور %s به %s درصد رسید.", label, ag.Name, util.FaDigits(fmt.Sprintf("%.1f", ev.Value)))
-			htmlBody = fmt.Sprintf("⚠️ <b>مصرف بالای %s</b>\n\n<b>%s</b>\n🖥 %s\n📈 <b>%s٪</b>\n🕒 %s",
-				label, name, html.EscapeString(ag.Hostname), util.FaDigits(fmt.Sprintf("%.1f", ev.Value)), util.FaDigits(stamp))
-			link = "/#/servers"
+			label := resourceLabel(ev.Trigger, notifyLanguage(conf))
+			if en {
+				msg.Title = fmt.Sprintf("⚠️ High %s usage: %s", label, ag.Name)
+				msg.Plain = fmt.Sprintf("%s usage on server %s reached %.1f%%.", label, ag.Name, ev.Value)
+				msg.HTML = fmt.Sprintf("⚠️ <b>High %s Usage</b>\n\n<b>%s</b>\n🖥 %s\n📈 <b>%.1f%%</b>\n🕒 %s",
+					label, name, html.EscapeString(ag.Hostname), ev.Value, stamp)
+			} else {
+				msg.Title = fmt.Sprintf("⚠️ مصرف بالای %s: %s", label, ag.Name)
+				msg.Plain = fmt.Sprintf("مصرف %s سرور %s به %s درصد رسید.", label, ag.Name, util.FaDigits(fmt.Sprintf("%.1f", ev.Value)))
+				msg.HTML = fmt.Sprintf("⚠️ <b>مصرف بالای %s</b>\n\n<b>%s</b>\n🖥 %s\n📈 <b>%s٪</b>\n🕒 %s",
+					label, name, html.EscapeString(ag.Hostname), util.FaDigits(fmt.Sprintf("%.1f", ev.Value)), util.FaDigits(stamp))
+			}
 		default:
-			title = "رویداد سرور " + ag.Name
-			plain = ag.Name + " — " + ag.Hostname
-			htmlBody = html.EscapeString(plain)
+			if en {
+				msg.Title = "Server event " + ag.Name
+			} else {
+				msg.Title = "رویداد سرور " + ag.Name
+			}
+			msg.Plain = ag.Name + " — " + ag.Hostname
+			msg.HTML = html.EscapeString(msg.Plain)
 		}
 	}
-	return
+	return msg
 }
 
 func applyNotifyTemplate(conf *config.Settings, ev notifyEvent, title, plain, htmlBody string) (string, string, string) {
-	if conf.NotifyTitleTemplate == "" && conf.NotifyBodyTemplate == "" {
-		return title, plain, htmlBody
+	base := notifyMessage{Title: title, Plain: plain, HTML: htmlBody, Link: "/#/dashboard"}
+	rendered := renderNotifyMessage(conf, ev, "", base)
+	return rendered.Title, rendered.Plain, rendered.HTML
+}
+
+func channelTemplates(conf *config.Settings, channel string) (string, string) {
+	var title, body string
+	if conf != nil {
+		switch channel {
+		case "telegram":
+			title, body = conf.TelegramTitleTemplate, conf.TelegramBodyTemplate
+		case "webpush":
+			title, body = conf.PushTitleTemplate, conf.PushBodyTemplate
+		case "webhook":
+			title, body = conf.WebhookTitleTemplate, conf.WebhookBodyTemplate
+		}
+		if strings.TrimSpace(title) == "" {
+			title = conf.NotifyTitleTemplate
+		}
+		if strings.TrimSpace(body) == "" {
+			body = conf.NotifyBodyTemplate
+		}
 	}
+	return title, body
+}
+
+func renderNotifyMessage(conf *config.Settings, ev notifyEvent, channel string, base notifyMessage) notifyMessage {
+	titleTpl, bodyTpl := channelTemplates(conf, channel)
+	if strings.TrimSpace(titleTpl) == "" && strings.TrimSpace(bodyTpl) == "" {
+		return base
+	}
+	values := notifyPlaceholders(conf, ev, channel, base)
+	pairs := make([]string, 0, len(values)*2)
+	pairsHTML := make([]string, 0, len(values)*2)
+	for k, v := range values {
+		pairs = append(pairs, k, v)
+		pairsHTML = append(pairsHTML, k, html.EscapeString(v))
+	}
+	result := base
+	if strings.TrimSpace(titleTpl) != "" {
+		result.Title = strings.NewReplacer(pairs...).Replace(titleTpl)
+	}
+	if strings.TrimSpace(bodyTpl) != "" {
+		htmlBody := strings.NewReplacer(pairsHTML...).Replace(bodyTpl)
+		result.HTML = htmlBody
+		result.Plain = html.UnescapeString(htmlTagRE.ReplaceAllString(htmlBody, ""))
+	}
+	return result
+}
+
+func notifyPlaceholders(conf *config.Settings, ev notifyEvent, channel string, base notifyMessage) map[string]string {
+	lang := notifyLanguage(conf)
 	loc := loadLocation(conf.Timezone)
+	now := nowUnix()
 	name, target, hostname := "", "", ""
 	typeLabel, status := "", ""
 	reason, details, failedConfigs := "", "", ""
+	severity := triggerSeverity(ev.Trigger)
 	emoji := triggerEmoji(ev.Trigger)
 	if ev.Monitor != nil {
 		m := ev.Monitor
 		name, target = m.Name, m.Target
-		typeLabel = monitorTypeLabel(m.Type)
-		status = statusLabel(m.Status)
+		typeLabel = monitorTypeLabelLang(m.Type, lang)
+		status = statusLabelLang(m.Status, lang)
 		reason = m.LastError
 		details = m.LastError
 	}
 	if ev.Agent != nil {
 		ag := ev.Agent
 		name, hostname = ag.Name, ag.Hostname
-		status = "آفلاین"
-		reason = "آخرین گزارش: " + util.FormatDateTime(ag.LastSeen, loc)
+		if lang == "en" {
+			status = "Offline"
+			reason = "Last report: " + util.FormatDateTime(ag.LastSeen, loc)
+		} else {
+			status = "آفلاین"
+			reason = "آخرین گزارش: " + util.FormatDateTime(ag.LastSeen, loc)
+		}
 		details = reason
 	}
+	countValue := ""
 	if ev.Extra != nil {
+		if v, ok := ev.Extra["count"]; ok {
+			countValue = scalarString(v)
+		}
 		if v, ok := ev.Extra["warn"].(string); ok && strings.TrimSpace(v) != "" {
 			reason = v
 			details = v
@@ -385,53 +540,95 @@ func applyNotifyTemplate(conf *config.Settings, ev notifyEvent, title, plain, ht
 			if details == "" {
 				details = v
 			}
+			if countValue == "" {
+				lines := 0
+				for _, line := range strings.Split(v, "\n") {
+					if strings.TrimSpace(line) != "" {
+						lines++
+					}
+				}
+				if lines > 0 {
+					countValue = fmt.Sprint(lines)
+				}
+			}
 		}
+	}
+	if countValue == "" {
+		countValue = "0"
 	}
 	if strings.TrimSpace(reason) == "" {
 		switch ev.Trigger {
 		case "up":
-			reason = "سرویس دوباره سالم شد"
+			if lang == "en" {
+				reason = "Service is healthy again"
+			} else {
+				reason = "سرویس دوباره سالم شد"
+			}
 		case "cert_expiring":
-			reason = fmt.Sprintf("%d روز تا انقضای گواهی", int(ev.Value))
+			if lang == "en" {
+				reason = fmt.Sprintf("%d days until certificate expiry", int(ev.Value))
+			} else {
+				reason = fmt.Sprintf("%d روز تا انقضای گواهی", int(ev.Value))
+			}
 		case "dns_mismatch":
-			reason = "مقدار DNS با مقدار مورد انتظار تفاوت دارد"
-		case "cpu_high":
-			reason = fmt.Sprintf("مصرف CPU به %.1f%% رسیده است", ev.Value)
-		case "ram_high":
-			reason = fmt.Sprintf("مصرف RAM به %.1f%% رسیده است", ev.Value)
-		case "disk_high":
-			reason = fmt.Sprintf("مصرف دیسک به %.1f%% رسیده است", ev.Value)
+			if lang == "en" {
+				reason = "The DNS value differs from the expected value"
+			} else {
+				reason = "مقدار DNS با مقدار مورد انتظار تفاوت دارد"
+			}
+		case "cpu_high", "ram_high", "disk_high":
+			label := resourceLabel(ev.Trigger, lang)
+			if lang == "en" {
+				reason = fmt.Sprintf("%s usage reached %.1f%%", label, ev.Value)
+			} else {
+				reason = fmt.Sprintf("مصرف %s به %.1f%% رسیده است", label, ev.Value)
+			}
 		default:
-			reason = strings.TrimSpace(plain)
+			reason = strings.TrimSpace(base.Plain)
 		}
 	}
 	if strings.TrimSpace(details) == "" {
-		details = strings.TrimSpace(plain)
+		details = strings.TrimSpace(base.Plain)
 	}
-	values := map[string]string{
-		"{event}": ev.Trigger, "{title}": title, "{emoji}": emoji,
+	link := base.Link
+	if strings.TrimSpace(link) == "" {
+		link = "/#/dashboard"
+	}
+	linkValue := link
+	if public := strings.TrimRight(strings.TrimSpace(conf.PublicBaseURL), "/"); public != "" && strings.HasPrefix(link, "/") {
+		linkValue = public + link
+	}
+	channelName := strings.TrimSpace(channel)
+	if channelName == "" {
+		channelName = "pulse"
+	}
+	date := time.Unix(now, 0).In(loc).Format("2006-01-02")
+	return map[string]string{
+		"{event}": ev.Trigger, "{trigger}": ev.Trigger, "{title}": base.Title, "{emoji}": emoji,
 		"{monitor}": name, "{agent}": name, "{hostname}": hostname,
 		"{type}": typeLabel, "{target}": target, "{status}": status,
 		"{reason}": reason, "{details}": details, "{failed_configs}": failedConfigs,
-		"{message}": plain,
-		"{value}":   fmt.Sprintf("%.1f", ev.Value), "{time}": util.FormatDateTime(nowUnix(), loc),
+		"{message}": base.Plain, "{link}": linkValue, "{channel}": channelName,
+		"{severity}": severity, "{date}": date, "{count}": countValue,
+		"{value}": fmt.Sprintf("%.1f", ev.Value), "{time}": util.FormatDateTime(now, loc),
 	}
-	pairs := make([]string, 0, len(values)*2)
-	pairsHTML := make([]string, 0, len(values)*2)
-	for k, v := range values {
-		pairs = append(pairs, k, v)
-		pairsHTML = append(pairsHTML, k, html.EscapeString(v))
+}
+
+func scalarString(v any) string {
+	switch n := v.(type) {
+	case int:
+		return fmt.Sprint(n)
+	case int64:
+		return fmt.Sprint(n)
+	case float64:
+		if n == float64(int64(n)) {
+			return fmt.Sprint(int64(n))
+		}
+		return fmt.Sprintf("%.1f", n)
+	case string:
+		return n
 	}
-	render := func(tpl string) string { return strings.NewReplacer(pairs...).Replace(tpl) }
-	renderHTML := func(tpl string) string { return strings.NewReplacer(pairsHTML...).Replace(tpl) }
-	if strings.TrimSpace(conf.NotifyTitleTemplate) != "" {
-		title = render(conf.NotifyTitleTemplate)
-	}
-	if strings.TrimSpace(conf.NotifyBodyTemplate) != "" {
-		htmlBody = renderHTML(conf.NotifyBodyTemplate)
-		plain = html.UnescapeString(htmlTagRE.ReplaceAllString(htmlBody, ""))
-	}
-	return title, plain, htmlBody
+	return fmt.Sprint(v)
 }
 
 var htmlTagRE = regexp.MustCompile(`<[^>]*>`)
@@ -465,7 +662,35 @@ func (a *App) logNotification(n *model.NotificationLog) {
 	}
 }
 
-func monitorTypeLabel(t string) string {
+func resourceLabel(trigger, lang string) string {
+	label := map[string]string{"cpu_high": "CPU", "ram_high": "RAM", "disk_high": "دیسک"}[trigger]
+	if lang == "en" && trigger == "disk_high" {
+		return "Disk"
+	}
+	if lang == "fa" && trigger == "disk_high" {
+		return "دیسک"
+	}
+	return label
+}
+
+func monitorTypeLabelLang(t, lang string) string {
+	if lang == "en" {
+		switch t {
+		case "http":
+			return "HTTP / Website"
+		case "tcp":
+			return "TCP Port"
+		case "ping":
+			return "ICMP Ping"
+		case "dns":
+			return "DNS Record"
+		case "ssl":
+			return "SSL Certificate"
+		case "proxy":
+			return "Proxy Config"
+		}
+		return t
+	}
 	switch t {
 	case "http":
 		return "HTTP / وب‌سایت"
@@ -483,7 +708,20 @@ func monitorTypeLabel(t string) string {
 	return t
 }
 
-func statusLabel(s string) string {
+func statusLabelLang(s, lang string) string {
+	if lang == "en" {
+		switch s {
+		case "up":
+			return "Up"
+		case "down":
+			return "Down"
+		case "paused":
+			return "Paused"
+		case "degraded":
+			return "Warning"
+		}
+		return "Unknown"
+	}
 	switch s {
 	case "up":
 		return "سالم"
@@ -495,6 +733,40 @@ func statusLabel(s string) string {
 		return "هشدار"
 	}
 	return "نامشخص"
+}
+
+func monitorTypeLabel(t string) string { return monitorTypeLabelLang(t, "fa") }
+
+func statusLabel(s string) string { return statusLabelLang(s, "fa") }
+
+func humanDurationLang(seconds int64, en bool) string {
+	if !en {
+		return util.HumanDuration(seconds)
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds < 60 {
+		return fmt.Sprintf("%ds", seconds)
+	}
+	minutes := seconds / 60
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	hours := minutes / 60
+	minutes %= 60
+	if hours < 24 {
+		if minutes == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	}
+	days := hours / 24
+	hours %= 24
+	if hours == 0 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%dd %dh", days, hours)
 }
 
 func fallback(s, def string) string {
@@ -568,29 +840,62 @@ func parseClock(s string) (int, bool) {
 	return h*60 + m, true
 }
 
-// handleTestTelegram sends a test message with the current settings.
+func manualTestRuleName(lang string) string {
+	if lang == "en" {
+		return "Manual test"
+	}
+	return "تست دستی"
+}
+
+func testNotifyBase(conf *config.Settings) (notifyEvent, notifyMessage) {
+	lang := notifyLanguage(conf)
+	loc := loadLocation(conf.Timezone)
+	stamp := util.FormatDateTime(nowUnix(), loc)
+	base := notifyMessage{Link: "/#/notifications"}
+	if lang == "en" {
+		base.Title = "Pulse connection is working"
+		base.Plain = "This is a test notification from Pulse monitoring."
+		base.HTML = fmt.Sprintf("✅ <b>%s</b>\n\n%s\n🕒 %s", base.Title, base.Plain, stamp)
+	} else {
+		base.Title = "اتصال پالس برقرار است"
+		base.Plain = "این یک پیام آزمایشی از سامانه پایش پالس است."
+		base.HTML = fmt.Sprintf("✅ <b>%s</b>\n\n%s\n🕒 %s", base.Title, base.Plain, stamp)
+	}
+	return notifyEvent{Trigger: "test"}, base
+}
+
+// handleTestTelegram sends a test message with the current settings and the
+// selected channel template/language.
 func (a *App) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
 	conf := a.config()
-	text := fmt.Sprintf("✅ <b>اتصال پالس برقرار است</b>\n\nاین یک پیام آزمایشی از سامانه پایش پالس است.\n🕒 %s",
-		util.FaDigits(util.FormatDateTime(nowUnix(), loadLocation(conf.Timezone))))
-	if err := notify.SendTelegram(r.Context(), conf.TelegramToken, conf.TelegramChatID, text); err != nil {
+	ev, base := testNotifyBase(conf)
+	rendered := renderNotifyMessage(conf, ev, "telegram", base)
+	if err := notify.SendTelegram(r.Context(), conf.TelegramToken, conf.TelegramChatID, rendered.HTML); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	a.logNotification(&model.NotificationLog{At: nowUnix(), Channel: "telegram", RuleName: "تست دستی", Event: "test", Title: "پیام آزمایشی", Body: "اتصال تلگرام برقرار است", OK: true})
+	a.logNotification(&model.NotificationLog{
+		At: nowUnix(), Channel: "telegram", RuleName: manualTestRuleName(notifyLanguage(conf)), Event: "test",
+		Title: rendered.Title, Body: rendered.Plain, OK: true,
+	})
 	writeData(w, map[string]any{"ok": true})
 }
 
 func (a *App) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	conf := a.config()
+	ev, base := testNotifyBase(conf)
+	rendered := renderNotifyMessage(conf, ev, "webhook", base)
 	err := notify.SendWebhook(r.Context(), conf.WebhookURL, conf.WebhookSecret, map[string]any{
-		"event": "test", "title": "تست وب‌هوک پالس", "body": "ارتباط وب‌هوک برقرار است", "at": nowUnix(),
+		"event": "test", "severity": "info", "title": rendered.Title, "body": rendered.Plain, "at": nowUnix(),
 	})
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	a.logNotification(&model.NotificationLog{At: nowUnix(), Channel: "webhook", RuleName: "تست دستی", Event: "test", Title: "پیام آزمایشی", Body: "اتصال وب‌هوک برقرار است", OK: true})
+	a.logNotification(&model.NotificationLog{
+		At: nowUnix(), Channel: "webhook", RuleName: manualTestRuleName(notifyLanguage(conf)), Event: "test",
+		Title: rendered.Title, Body: rendered.Plain, OK: true,
+	})
 	writeData(w, map[string]any{"ok": true})
 }
 

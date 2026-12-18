@@ -75,10 +75,12 @@ func (a *App) handlePushTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sender := a.pushSender()
+	ev, base := testNotifyBase(conf)
+	rendered := renderNotifyMessage(conf, ev, "webpush", base)
 	sent, failed := 0, 0
 	var lastErr string
 	for _, sub := range subs {
-		err := sender.SendPush(r.Context(), sub, "🔔 تست اعلان پالس", "اگر این پیام را می‌بینید، اعلان‌های مرورگر درست کار می‌کنند.", "pulse-test", "/#/notifications")
+		err := sender.SendPush(r.Context(), sub, rendered.Title, pushBody(rendered.Plain), "pulse-test", "/#/notifications")
 		if err == notify.ErrGone {
 			_ = a.db.DeletePushSub(sub.Endpoint)
 			failed++
@@ -93,11 +95,15 @@ func (a *App) handlePushTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := sent > 0
 	a.logNotification(&model.NotificationLog{
-		At: nowUnix(), Channel: "webpush", RuleName: "تست دستی", Event: "test",
-		Title: "تست Web Push", Body: "ارسال پیام آزمایشی", OK: ok, Error: lastErr,
+		At: nowUnix(), Channel: "webpush", RuleName: manualTestRuleName(notifyLanguage(conf)), Event: "test",
+		Title: rendered.Title, Body: rendered.Plain, OK: ok, Error: lastErr,
 	})
 	if !ok {
-		writeErr(w, 400, "ارسال ناموفق بود: "+fallback(lastErr, "اشتراک‌ها منقضی شده‌اند"))
+		if notifyLanguage(conf) == "en" {
+			writeErr(w, 400, "Delivery failed: "+fallback(lastErr, "subscriptions have expired"))
+		} else {
+			writeErr(w, 400, "ارسال ناموفق بود: "+fallback(lastErr, "اشتراک‌ها منقضی شده‌اند"))
+		}
 		return
 	}
 	writeData(w, map[string]any{"sent": sent, "failed": failed})

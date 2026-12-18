@@ -80,7 +80,9 @@ func scanAgent(sc rowScanner) (model.Agent, error) {
 }
 
 func (s *Store) ListAgents() ([]model.Agent, error) {
-	rows, err := s.db.Query(`SELECT ` + agentColumns + ` FROM agents ORDER BY name`)
+	// Keep the server list in a stable creation order. Online/offline state is
+	// ephemeral and must not reshuffle cards while the operator is watching.
+	rows, err := s.db.Query(`SELECT ` + agentColumns + ` FROM agents ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

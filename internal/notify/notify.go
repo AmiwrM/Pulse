@@ -25,14 +25,24 @@ func httpClient() *http.Client {
 	return &http.Client{Timeout: 20 * time.Second}
 }
 
-// SendTelegram delivers an HTML formatted message.
+// SendTelegram delivers an HTML formatted message. Long messages are split at
+// safe boundaries with open tags closed and reopened so Telegram's HTML parser
+// always receives valid markup.
 func SendTelegram(ctx context.Context, token, chatID, text string) error {
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(chatID) == "" {
 		return fmt.Errorf("توکن ربات یا Chat ID تنظیم نشده است")
 	}
-	if len([]rune(text)) > 4000 {
-		text = string([]rune(text)[:4000]) + "…"
+	text = brTagRE.ReplaceAllString(text, "\n")
+	chunks := SplitTelegramHTML(text, 4000)
+	for _, chunk := range chunks {
+		if err := sendTelegramChunk(ctx, token, chatID, chunk); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func sendTelegramChunk(ctx context.Context, token, chatID, text string) error {
 	body, _ := json.Marshal(map[string]any{
 		"chat_id":                  chatID,
 		"text":                     text,

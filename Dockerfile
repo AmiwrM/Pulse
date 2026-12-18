@@ -2,7 +2,7 @@
 FROM golang:1.26-alpine AS build
 
 ARG GOPROXY=https://proxy.golang.org,direct
-ARG VERSION=1.9.0
+ARG VERSION=1.10.0
 ENV CGO_ENABLED=0 GOPROXY=${GOPROXY} GOSUMDB=off
 
 WORKDIR /src
@@ -30,6 +30,11 @@ RUN apk add --no-cache curl unzip ca-certificates && \
     fi; \
     echo "Downloading Xray: $URL" && \
     curl -fsSL --retry 5 --retry-delay 2 "$URL" -o /tmp/xray.zip && \
+    curl -fsSL --retry 5 --retry-delay 2 "$URL.dgst" -o /tmp/xray.zip.dgst && \
+    WANT="$(tr -d '\r' < /tmp/xray.zip.dgst | awk '{l=tolower($0); if (l ~ /^[ \t]*sha2?-?256[ \t]*=/) {sub(/^[^=]*=/,"",l); gsub(/[ \t]/,"",l); print l; exit}}')" && \
+    [ "${#WANT}" -eq 64 ] || { echo "Missing valid SHA256 in Xray digest" >&2; exit 1; } && \
+    GOT="$(sha256sum /tmp/xray.zip | awk '{print $1}' | tr 'A-F' 'a-f')" && \
+    [ "$GOT" = "$WANT" ] || { echo "Xray archive checksum mismatch" >&2; exit 1; } && \
     unzip -q /tmp/xray.zip -d /out
 
 FROM alpine:3.22

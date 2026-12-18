@@ -174,6 +174,7 @@ func (a *App) checkOne(ctx context.Context, m model.Monitor) {
 	case []string:
 		if len(list) > 0 {
 			notifyExtra["failed_configs"] = strings.Join(list, "\n")
+			notifyExtra["count"] = len(list)
 		}
 	case []any:
 		failed := make([]string, 0, len(list))
@@ -184,6 +185,7 @@ func (a *App) checkOne(ctx context.Context, m model.Monitor) {
 		}
 		if len(failed) > 0 {
 			notifyExtra["failed_configs"] = strings.Join(failed, "\n")
+			notifyExtra["count"] = len(failed)
 		}
 	}
 	if strings.TrimSpace(res.Warn) != "" {

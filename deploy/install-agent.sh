@@ -13,7 +13,7 @@
 #     --name vps-1
 #
 # Optional:
-#   --release v1.9.0      Release tag (default: latest)
+#   --release v1.10.0     Release tag (default: latest)
 #   --binary PATH         Use a local pulse-linux-ARCH binary
 #   --binary-url URL      Download the binary from a custom URL
 #   --services xray,wg    systemd services to report
@@ -25,7 +25,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-INSTALLER_VERSION="1.9.0"
+INSTALLER_VERSION="1.10.0"
 REPO_SLUG="${PULSE_REPO:-AmiwrM/Pulse}"
 REPO_URL="https://github.com/${REPO_SLUG}"
 
@@ -213,12 +213,13 @@ install_xray() {
     return 0
   fi
 
-  local url
+  local url dgst_url want got
   if [[ "$XRAY_VERSION" == "latest" ]]; then
     url="${XRAY_DOWNLOAD_URL:-https://github.com/XTLS/Xray-core/releases/latest/download/${XRAY_ASSET}}"
   else
     url="${XRAY_DOWNLOAD_URL:-https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/${XRAY_ASSET}}"
   fi
+  dgst_url="${url}.dgst"
   log "Installing a Pulse-owned Xray ${XRAY_VERSION} copy (system Xray stays untouched)..."
   if ! curl -fsSL --retry 4 --retry-delay 2 "$url" -o "$TMP/xray.zip"; then
     if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
@@ -228,6 +229,33 @@ install_xray() {
     warn "Could not download Xray. The agent will still report hardware metrics, but proxy handshakes from this server will be skipped."
     return 0
   fi
+  if ! curl -fsSL --retry 4 --retry-delay 2 "$dgst_url" -o "$TMP/xray.zip.dgst"; then
+    if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
+      warn "Could not download the Xray SHA256 digest; using the existing system Xray for temporary loopback checks."
+      return 0
+    fi
+    warn "Could not download the Xray SHA256 digest; refusing to install the unverified archive."
+    return 0
+  fi
+  want="$(tr -d '\r' <"$TMP/xray.zip.dgst" | awk '{l=tolower($0); if (l ~ /^[ \t]*sha2?-?256[ \t]*=/) {sub(/^[^=]*=/,"",l); gsub(/[ \t]/,"",l); print l; exit}}')"
+  if [[ ! "$want" =~ ^[0-9a-f]{64}$ ]]; then
+    if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
+      warn "The Xray digest file did not contain a valid SHA256 entry; using the existing system Xray."
+      return 0
+    fi
+    warn "The Xray digest file did not contain a valid SHA256 entry; refusing to install the archive."
+    return 0
+  fi
+  got="$(sha256sum "$TMP/xray.zip" | awk '{print $1}' | tr 'A-F' 'a-f')"
+  if [[ "$got" != "$want" ]]; then
+    if command -v xray >/dev/null 2>&1 && use_xray "$(command -v xray)"; then
+      warn "Xray archive checksum mismatch; using the existing system Xray instead."
+      return 0
+    fi
+    warn "Xray archive checksum mismatch; refusing to install it."
+    return 0
+  fi
+  log "Xray archive SHA256 verified."
   if ! unzip -q "$TMP/xray.zip" xray -d "$TMP" 2>/dev/null; then
     unzip -q "$TMP/xray.zip" -d "$TMP" || return 0
   fi

@@ -1,8 +1,8 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=24';
-import { initI18n, getLang, setLang, translateDOM, translateText } from './i18n.js?v=24';
+import { lineChart, sparkline } from './charts.js?v=25';
+import { initI18n, getLang, setLang, translateDOM, translateText } from './i18n.js?v=25';
 
 initI18n();
 
@@ -63,6 +63,10 @@ const state = {
   booted: false,
   viewEpoch: 0,
   detailEpoch: 0,
+  selectedAgents: new Set(),
+  storageData: null,
+  xrayPoll: null,
+  notifyActiveField: 'body_template',
 };
 
 /* ------------------------------------------------------------------ format */
@@ -293,7 +297,13 @@ const DEFAULT_NOTIFY_BODY = `{emoji} <b>{title}</b>
 🧠 دلیل: {reason}
 📋 جزئیات: {details}
 🕒 {time}`;
-const NOTIFY_PLACEHOLDERS = ['{emoji}', '{title}', '{event}', '{monitor}', '{agent}', '{hostname}', '{type}', '{target}', '{status}', '{reason}', '{details}', '{failed_configs}', '{message}', '{value}', '{time}'];
+const DEFAULT_NOTIFY_BODY_EN = `{emoji} <b>{title}</b>
+
+🖥 <b>{monitor}</b>
+🧠 Reason: {reason}
+📋 Details: {details}
+🕒 {time}`;
+const NOTIFY_PLACEHOLDERS = ['{emoji}', '{title}', '{event}', '{trigger}', '{monitor}', '{agent}', '{hostname}', '{type}', '{target}', '{status}', '{reason}', '{details}', '{failed_configs}', '{message}', '{link}', '{channel}', '{severity}', '{date}', '{count}', '{value}', '{time}'];
 
 /* ------------------------------------------------------------------ API */
 class ApiError extends Error {
@@ -973,6 +983,8 @@ async function loadView(view, id, preserveScroll) {
       if (stale()) return;
       state.agents = data.agents || [];
       state.agentsOfflineAfter = data.offline_after_sec || 120;
+      const liveIDs = new Set(state.agents.map((a) => Number(a.id)));
+      state.selectedAgents = new Set(Array.from(state.selectedAgents || []).filter((aid) => liveIDs.has(Number(aid))));
       renderServers();
       if (id) await openAgentDetail(id, { fromRoute: true });
     } else if (view === 'rules') {
@@ -991,10 +1003,11 @@ async function loadView(view, id, preserveScroll) {
       await loadLogsData({ reset: true });
       if (stale()) return;
     } else if (view === 'settings') {
-      const [settings, audit] = await Promise.all([api('/api/settings'), api('/api/audit?limit=8')]);
+      const [settings, audit, storage] = await Promise.all([api('/api/settings'), api('/api/audit?limit=8'), api('/api/system/storage')]);
       if (stale()) return;
       state.settingsData = settings;
       state.audit = audit.audit || [];
+      state.storageData = storage;
       renderSettings();
     }
     if (stale()) return;
@@ -1745,8 +1758,10 @@ function agentCard(a) {
   const services = Array.isArray(a.services) ? a.services : [];
   const wg = Array.isArray(a.wireguard) ? a.wireguard : [];
   const serviceOnline = services.filter((s) => s.active).length;
+  const selected = (state.selectedAgents || new Set()).has(Number(a.id));
   return `<article class="panel agent-card" data-action="open-agent" data-id="${a.id}" role="button" tabindex="0">
     <div class="agent-head">
+      <label class="agent-select-box" style="display:flex;align-items:center;justify-content:center;margin-inline-end:1px" title="انتخاب سرور برای فرمان گروهی"><input type="checkbox" data-agent-select="${a.id}" aria-label="انتخاب ${esc(a.name)}" ${selected ? 'checked' : ''} style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer"></label>
       <div class="agent-ico agent-ico-pulse">${icon('agent')}</div>
       <div class="agent-title"><div class="agent-name">${esc(a.name)}</div><div class="agent-host" data-agent-host title="IP عمومی خروجی؛ ممکن است با IP اصلی سرور متفاوت باشد."><span data-agent-ip-host>${esc(a.ip || 'بدون IP')}</span><span data-agent-location data-ip="${esc(a.ip || '')}"></span></div></div>
       <span class="agent-online ${q.online ? '' : 'off'}" data-agent-online><span class="dot"></span>${q.online ? 'آنلاین' : 'آفلاین'}</span>
@@ -1888,16 +1903,41 @@ function updateAgentDetailLive(a) {
   });
   return true;
 }
+function syncAgentSelectionUI() {
+  const agents = state.agents || [];
+  const selected = state.selectedAgents || new Set();
+  const count = agents.filter((a) => selected.has(Number(a.id))).length;
+  const all = document.querySelector('[data-agent-select-all]');
+  if (all) {
+    all.checked = agents.length > 0 && count === agents.length;
+    all.indeterminate = count > 0 && count < agents.length;
+  }
+  const label = document.querySelector('[data-agent-selected-count]');
+  if (label) label.textContent = `${num(count)} سرور انتخاب شده`;
+  $$('[data-action="bulk-agent-command"]').forEach((btn) => { btn.disabled = count === 0; });
+  $$('[data-agent-select]').forEach((box) => { box.checked = selected.has(Number(box.dataset.agentSelect)); });
+}
+
 function renderServers() {
   const agents = state.agents || [];
-  const online = agents.filter(statusFromAgent).length;
+  const existing = new Set(agents.map((a) => Number(a.id)));
+  state.selectedAgents = new Set(Array.from(state.selectedAgents || new Set()).filter((aid) => existing.has(Number(aid))));
+  const selectedCount = state.selectedAgents.size;
   $('#view').innerHTML = `
     <div class="page-toolbar">
       <div class="page-summary" data-agent-summary>${agentSummaryHTML(agents)}</div>
       <div class="toolbar-spacer"></div>
       <button class="btn btn-primary" type="button" data-action="new-agent">${icon('plus')} افزودن سرور</button>
     </div>
-    ${agents.length ? `<div class="agent-grid">${agents.slice().sort((a, b) => Number(statusFromAgent(b)) - Number(statusFromAgent(a)) || a.name.localeCompare(b.name, 'fa')).map(agentCard).join('')}</div>` : `<div class="panel empty" style="margin-top:8px">
+    ${agents.length ? `<div class="panel panel-pad bulk-agent-bar" style="margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <label class="check-row" style="margin:0;gap:6px"><input type="checkbox" data-agent-select-all ${selectedCount && selectedCount === agents.length ? 'checked' : ''}> انتخاب همه</label>
+      <span class="chip" data-agent-selected-count>${num(selectedCount)} سرور انتخاب شده</span>
+      <div class="toolbar-spacer"></div>
+      <button class="btn btn-sm" type="button" data-action="bulk-agent-command" data-bulk-action="restart" ${selectedCount ? '' : 'disabled'}>${icon('refresh')} ری‌استارت گروهی</button>
+      <button class="btn btn-sm" type="button" data-action="bulk-agent-command" data-bulk-action="update" ${selectedCount ? '' : 'disabled'}>${icon('download')} آپدیت ایجنت‌ها</button>
+      <button class="btn btn-sm btn-soft" type="button" data-action="bulk-agent-command" data-bulk-action="xray_update" ${selectedCount ? '' : 'disabled'}>${icon('layers')} آپدیت Xray ایجنت‌ها</button>
+    </div>` : ''}
+    ${agents.length ? `<div class="agent-grid">${agents.map(agentCard).join('')}</div>` : `<div class="panel empty" style="margin-top:8px">
       <div class="empty-ico">${icon('agent')}</div><h3>منابع سرورها را زنده ببینید</h3><p>یک ایجنت سبک روی سرور نصب کنید تا CPU، RAM، دیسک، وضعیت سرویس‌ها و WireGuard هر 1 ثانیه از طریق اتصال زنده به پالس گزارش شود.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px"><button class="btn btn-primary btn-sm" type="button" data-action="new-agent">${icon('plus')} ساخت ایجنت</button><button class="btn btn-sm" type="button" data-action="agent-guide">${icon('terminal')} نصب یک‌خطی</button></div>
     </div>`}
@@ -1906,6 +1946,21 @@ function renderServers() {
       <div class="banner-body"><b>اتصال زندهٔ ایجنت</b><p>ایجنت ابتدا gRPC و در صورت نبود HTTP/2 از WebSocket استفاده می‌کند؛ در نهایت هم REST به‌عنوان fallback فعال می‌ماند. نصب با یک دستور و به‌روزرسانی با <code style="font-family:var(--mono);font-size:9px;color:var(--link-text)">pulse-a update</code>.</p></div>
     </div>`;
   hydrateAgentLocations($('#view'));
+  syncAgentSelectionUI();
+}
+
+function openBulkAgentResults(action, res) {
+  const labels = { restart: 'ری‌استارت گروهی', update: 'آپدیت ایجنت‌ها', xray_update: 'آپدیت Xray ایجنت‌ها' };
+  const rows = (res.results || []).map((r) => `<div class="kv" style="align-items:flex-start;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)">
+    <span style="display:flex;flex-direction:column;gap:2px"><b>${esc(r.name || ('#' + r.agent_id))}</b>${r.error ? `<span style="font-size:8.5px;color:var(--danger-text)">${esc(r.error)}</span>` : (r.xray_version ? `<span style="font-size:8.5px;color:var(--faint)">Xray ${esc(r.xray_version)}</span>` : '')}</span>
+    <span class="chip ${r.ok ? 'green' : 'red'}" style="flex-shrink:0">${r.ok ? 'موفق' : 'ناموفق'}</span>
+  </div>`).join('');
+  openModal({
+    title: 'نتیجه فرمان گروهی',
+    subtitle: `${labels[action] || action} · ${num(res.succeeded || 0)} موفق از ${num(res.total || 0)}`,
+    body: `<div class="form-error" style="display:none"></div>${rows || '<div class="help">نتیجه‌ای ثبت نشد.</div>'}`,
+    footer: `<button class="btn btn-primary btn-sm" type="button" data-action="close-modal">بستن</button>`,
+  });
 }
 
 /* ------------------------------------------------------------------ rules page */
@@ -2154,10 +2209,12 @@ function restoreNotificationDrafts(drafts, except = '') {
     if (!form) return;
     Object.entries(fields).forEach(([name, field]) => {
       const el = form.elements.namedItem(name);
-      if (!el) return;
+      if (!el || el.nodeType !== 1) return;
       try { el.value = field.value; el.checked = field.checked; } catch { /* ignore */ }
     });
   });
+  const templateForm = $('#view form[data-form="notify-template"]');
+  if (templateForm) notifyTemplatePreview(templateForm);
 }
 
 async function refreshNotificationsPreserve(except = '') {
@@ -2182,6 +2239,8 @@ function renderNotifications() {
   const telegramConfigured = !!data.telegram_configured;
   const webhookConfigured = !!data.webhook_configured;
   const pushCount = push.subscriptions || 0;
+  const notifyLang = s.notify_language === 'en' ? 'en' : 'fa';
+  const defaultBody = notifyLang === 'en' ? DEFAULT_NOTIFY_BODY_EN : DEFAULT_NOTIFY_BODY;
   $('#view').innerHTML = `
     <div class="banner"><div class="banner-ico">${icon('bell')}</div><div class="banner-body"><b>هوشمند خبردار شوید</b><p>اعلان‌ها بر اساس <a href="#/rules" style="color:var(--link-text)">قوانین</a> ارسال می‌شوند؛ قطعی‌ها، بازیابی، انقضای SSL، منابع بالا و اختلاف DNS. ساعات سکوت را هم می‌توانید تنظیم کنید.</p></div></div>
     <div class="notif-grid">
@@ -2235,17 +2294,57 @@ function renderNotifications() {
     </form>
 
     <form class="panel settings-card" data-form="notify-template" style="margin-top:16px">
-      <h2>${icon('send')} قالب اعلان سفارشی <span class="chip violet" style="margin-inline-start:auto">Template</span></h2>
-      <div class="settings-desc">همین قالب برای تلگرام، Web Push و بدنهٔ وب‌هوک استفاده می‌شود. جای‌نگهدارها با اطلاعات واقعی رخداد جایگزین می‌شوند.</div>
+      <h2>${icon('send')} قالب‌های اعلان سفارشی <span class="chip violet" style="margin-inline-start:auto">Per-channel</span></h2>
+      <div class="settings-desc">زبان جزئیات اعلان‌ها را انتخاب کنید و برای هر کانال قالب جداگانه بسازید. اگر قالب اختصاصی یک کانال خالی بماند، از قالب عمومی استفاده می‌شود. جای‌نگهدارها با اطلاعات واقعی رخداد جایگزین می‌شوند.</div>
       <div class="form-grid">
-        <div class="field full"><label>عنوان اعلان</label><input class="input ltr" name="title_template" value="${esc(s.notify_title_template || DEFAULT_NOTIFY_TITLE)}" placeholder="{emoji} {title}"></div>
-        <div class="field full"><label>متن اعلان</label><textarea class="textarea ltr" name="body_template" rows="8" spellcheck="false">${esc(s.notify_body_template || DEFAULT_NOTIFY_BODY)}</textarea></div>
+        <div class="field"><label>زبان اعلان‌ها</label><select class="select" name="notify_language" data-notify-language><option value="fa" ${notifyLang === 'fa' ? 'selected' : ''}>فارسی</option><option value="en" ${notifyLang === 'en' ? 'selected' : ''}>English</option></select><div class="help">زبان متن‌های آماده، عنوان‌ها، دلیل رخداد و سوابق اعلان را تغییر می‌دهد.</div></div>
+        <div class="field"><label>پیش‌نمایش کانال</label><select class="select" id="notify-preview-channel"><option value="telegram">تلگرام (HTML)</option><option value="push">Web Push (متن ساده)</option><option value="webhook">وب‌هوک (JSON)</option></select></div>
       </div>
-      <div class="service-chips" style="margin-top:2px">${NOTIFY_PLACEHOLDERS.map((p) => `<button class="chip" type="button" data-action="notify-placeholder" data-value="${esc(p)}" style="cursor:pointer">${esc(p)}</button>`).join('')}</div>
-      <div class="tiny-label" style="margin-top:6px">پیش‌نمایش</div>
-      <pre class="code-block" id="notify-template-preview" style="max-height:160px"></pre>
+      <div class="form-section">
+        <div class="form-section-title">${icon('sliders')} قالب عمومی (پیش‌فرض همهٔ کانال‌ها)</div>
+        <div class="form-grid">
+          <div class="field full"><label>عنوان اعلان</label><input class="input ltr" name="title_template" value="${esc(s.notify_title_template || DEFAULT_NOTIFY_TITLE)}" placeholder="{emoji} {title}"></div>
+          <div class="field full"><label>متن اعلان</label><textarea class="textarea ltr" name="body_template" rows="7" spellcheck="false">${esc(s.notify_body_template || defaultBody)}</textarea></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn btn-sm btn-ghost" type="button" data-action="notify-template-reset">بازگردانی قالب عمومی</button></div>
+      </div>
+      <div class="form-section">
+        <div class="form-section-title">${icon('send')} قالب اختصاصی تلگرام <span class="chip violet">HTML</span></div>
+        <div class="form-grid">
+          <div class="field full"><label>عنوان تلگرام (اختیاری)</label><input class="input ltr" name="telegram_title_template" value="${esc(s.telegram_title_template || '')}" placeholder="${esc(s.notify_title_template || DEFAULT_NOTIFY_TITLE)}"></div>
+          <div class="field full"><label>متن تلگرام (HTML)</label><textarea class="textarea ltr" name="telegram_body_template" rows="6" spellcheck="false" placeholder="${esc(s.notify_body_template || defaultBody)}">${esc(s.telegram_body_template || '')}</textarea></div>
+        </div>
+        <div class="help">تگ‌های HTML تلگرام مانند <b>&lt;b&gt;</b>، <b>&lt;i&gt;</b>، <b>&lt;code&gt;</b> و <b>&lt;a href="..."&gt;</b> پشتیبانی می‌شوند. مقادیر جای‌گذاری‌شده خودکار escape می‌شوند و پیام‌های طولانی با HTML سالم به چند بخش تقسیم می‌شوند.</div>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn btn-sm btn-ghost" type="button" data-action="notify-channel-reset" data-channel="telegram">پاک کردن قالب تلگرام</button></div>
+      </div>
+      <div class="form-section">
+        <div class="form-section-title">${icon('smartphone')} قالب اختصاصی Web Push <span class="chip cyan">متن ساده</span></div>
+        <div class="form-grid">
+          <div class="field full"><label>عنوان Web Push (اختیاری)</label><input class="input ltr" name="push_title_template" value="${esc(s.push_title_template || '')}" placeholder="${esc(s.notify_title_template || DEFAULT_NOTIFY_TITLE)}"></div>
+          <div class="field full"><label>متن Web Push (اختیاری)</label><textarea class="textarea ltr" name="push_body_template" rows="4" spellcheck="false" placeholder="${esc(s.notify_body_template || defaultBody)}">${esc(s.push_body_template || '')}</textarea></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn btn-sm btn-ghost" type="button" data-action="notify-channel-reset" data-channel="push">پاک کردن قالب Web Push</button></div>
+      </div>
+      <div class="form-section">
+        <div class="form-section-title">${icon('webhook')} قالب اختصاصی وب‌هوک <span class="chip green">JSON</span></div>
+        <div class="form-grid">
+          <div class="field full"><label>عنوان وب‌هوک (اختیاری)</label><input class="input ltr" name="webhook_title_template" value="${esc(s.webhook_title_template || '')}" placeholder="${esc(s.notify_title_template || DEFAULT_NOTIFY_TITLE)}"></div>
+          <div class="field full"><label>متن وب‌هوک (اختیاری)</label><textarea class="textarea ltr" name="webhook_body_template" rows="4" spellcheck="false" placeholder="${esc(s.notify_body_template || defaultBody)}">${esc(s.webhook_body_template || '')}</textarea></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn btn-sm btn-ghost" type="button" data-action="notify-channel-reset" data-channel="webhook">پاک کردن قالب وب‌هوک</button></div>
+      </div>
+      <div class="form-section">
+        <div class="form-section-title">${icon('terminal')} جای‌نگهدارهای قابل استفاده <span class="chip" style="margin-inline-start:auto">${num(NOTIFY_PLACEHOLDERS.length)} متغیر</span></div>
+        <div class="help" style="margin-bottom:6px">ابتدا روی کادر متنی موردنظر کلیک کنید، سپس جای‌نگهدار را اضافه کنید. متغیرهای جدید: <code>{link}</code>، <code>{channel}</code>، <code>{severity}</code>، <code>{date}</code>، <code>{count}</code>.</div>
+        <div class="service-chips" style="margin-top:2px">${NOTIFY_PLACEHOLDERS.map((p) => `<button class="chip" type="button" data-action="notify-placeholder" data-value="${esc(p)}" style="cursor:pointer">${esc(p)}</button>`).join('')}</div>
+      </div>
+      <div class="tiny-label" style="margin-top:6px">پیش‌نمایش قالب انتخاب‌شده</div>
+      <div style="display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-top:4px">
+        <div><div class="tiny-label">متن ساده</div><pre class="code-block" id="notify-template-preview" style="max-height:180px"></pre></div>
+        <div><div class="tiny-label">HTML تلگرام</div><pre class="code-block" id="notify-template-preview-html" style="max-height:180px"></pre></div>
+      </div>
       <div class="form-error"></div>
-      <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn btn-sm btn-ghost" type="button" data-action="notify-template-reset">بازگردانی پیش‌فرض</button><button class="btn btn-sm btn-primary" type="submit">${icon('check')} ذخیره قالب</button></div>
+      <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn btn-sm btn-primary" type="submit">${icon('check')} ذخیره قالب‌ها و زبان</button></div>
     </form>
 
     <div class="section-head"><div><h2><span class="dot-mark"></span> سابقه ارسال</h2><p>آخرین ${num(state.notifications.length)} اعلان ثبت‌شده</p></div><a class="btn btn-sm btn-ghost" href="#/rules">مدیریت قوانین ${icon('chevron')}</a></div>
@@ -2260,21 +2359,57 @@ function renderNotifications() {
 
 function notifyTemplatePreview(form) {
   if (!form) return;
+  const lang = form.elements.namedItem('notify_language')?.value === 'en' ? 'en' : 'fa';
+  const defaultBody = lang === 'en' ? DEFAULT_NOTIFY_BODY_EN : DEFAULT_NOTIFY_BODY;
   const titleEl = form.elements.namedItem('title_template');
   const bodyEl = form.elements.namedItem('body_template');
+  const channel = form.querySelector('#notify-preview-channel')?.value || 'telegram';
+  const channelFields = {
+    telegram: ['telegram_title_template', 'telegram_body_template'],
+    push: ['push_title_template', 'push_body_template'],
+    webhook: ['webhook_title_template', 'webhook_body_template'],
+  }[channel] || ['telegram_title_template', 'telegram_body_template'];
+  const channelTitle = form.elements.namedItem(channelFields[0])?.value.trim() || '';
+  const channelBody = form.elements.namedItem(channelFields[1])?.value.trim() || '';
+  const globalTitle = titleEl?.value.trim() || DEFAULT_NOTIFY_TITLE;
+  const globalBody = bodyEl?.value.trim() || defaultBody;
+  const titleTpl = channelTitle || globalTitle;
+  const bodyTpl = channelBody || globalBody;
   const preview = $('#notify-template-preview');
+  const previewHTML = $('#notify-template-preview-html');
   if (!preview) return;
-  const sample = {
-    '{emoji}': '🟡', '{title}': 'هشدار سرویس: مثال', '{event}': 'degraded',
+  const sample = lang === 'en' ? {
+    '{emoji}': '🟡', '{title}': 'Service warning: example', '{event}': 'degraded', '{trigger}': 'degraded',
+    '{monitor}': 'Main subscription', '{agent}': 'Main subscription', '{hostname}': 'vps-1',
+    '{type}': 'Proxy config', '{target}': 'sub.example.com', '{status}': 'Warning',
+    '{reason}': '2 of 13 configs are unreachable', '{details}': 'Germany - Tun: handshake timeout',
+    '{failed_configs}': 'Germany - Tun: handshake timeout', '{message}': 'Full original event message',
+    '{link}': 'https://status.example.com/#/monitors', '{channel}': channel,
+    '{severity}': 'warning', '{date}': '2026-12-18', '{count}': '2', '{value}': '91.2',
+    '{time}': '2026/12/18 - 13:30',
+  } : {
+    '{emoji}': '🟡', '{title}': 'هشدار سرویس: مثال', '{event}': 'degraded', '{trigger}': 'degraded',
     '{monitor}': 'ساب اصلی', '{agent}': 'ساب اصلی', '{hostname}': 'vps-1',
     '{type}': 'پروکسی', '{target}': 'sub.example.com', '{status}': 'هشدار',
     '{reason}': '2 کانفیگ از 13 کانفیگ در دسترس نیست', '{details}': 'Germany - Tun: handshake timeout',
-    '{failed_configs}': 'Germany - Tun: handshake timeout', '{message}': 'پیام کامل و اصلی رخداد', '{value}': '91.2', '{time}': '2026/11/27 - 13:30',
+    '{failed_configs}': 'Germany - Tun: handshake timeout', '{message}': 'پیام کامل و اصلی رخداد',
+    '{link}': 'https://status.example.com/#/monitors', '{channel}': channel,
+    '{severity}': 'warning', '{date}': '2026-12-18', '{count}': '2', '{value}': '91.2',
+    '{time}': '2026/11/27 - 13:30',
   };
-  const render = (value) => String(value || '').replace(/\{[a-z_]+\}/g, (m) => sample[m] ?? m);
-  const title = render(titleEl?.value || DEFAULT_NOTIFY_TITLE);
-  const body = render(bodyEl?.value || DEFAULT_NOTIFY_BODY).replace(/<[^>]+>/g, '');
-  preview.textContent = `${title}\n\n${body}`;
+  const escapeHTML = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const renderPlain = (value) => String(value || '').replace(/\{[a-z_]+\}/g, (m) => sample[m] ?? m);
+  const renderHTML = (value) => String(value || '').replace(/\{[a-z_]+\}/g, (m) => escapeHTML(sample[m] ?? m));
+  const title = renderPlain(titleTpl);
+  const html = renderHTML(bodyTpl);
+  const plain = (() => {
+    const stripped = html.replace(/<[^>]*>/g, '');
+    const ta = document.createElement('textarea');
+    ta.innerHTML = stripped;
+    return ta.value;
+  })();
+  preview.textContent = `${title}\n\n${plain}`;
+  if (previewHTML) previewHTML.textContent = `${title}\n\n${html}`;
 }
 
 function bindNotifyTemplateEditor() {
@@ -2282,6 +2417,9 @@ function bindNotifyTemplateEditor() {
   if (!form) return;
   const update = () => notifyTemplatePreview(form);
   form.addEventListener('input', update);
+  form.addEventListener('focusin', (e) => {
+    if (e.target?.name && typeof e.target.setRangeText === 'function') state.notifyActiveField = e.target.name;
+  });
   update();
 }
 
@@ -2291,6 +2429,20 @@ function renderSettings() {
   const s = data.settings || {};
   const sys = data.system || {};
   const xr = data.xray || {};
+  const xru = data.xray_update || {};
+  const xrLast = xru.last || null;
+  const storage = state.storageData || {};
+  const storageCounts = storage.categories || {};
+  const purgeCats = [
+    ['app_logs', 'لاگ‌های برنامه'],
+    ['notification_log', 'سابقهٔ اعلان‌ها'],
+    ['audit_log', 'سابقهٔ فعالیت مدیر'],
+    ['checks', 'تاریخچهٔ بررسی مانیتورها'],
+    ['agent_metrics', 'نمودار منابع سرورها'],
+    ['monitor_daily', 'خلاصهٔ روزانهٔ مانیتورها'],
+    ['incidents', 'رخدادهای بسته‌شده'],
+  ];
+  const defaultPurge = new Set(['app_logs', 'notification_log', 'audit_log', 'checks', 'agent_metrics']);
   const listenAddr = String(sys.listen_addr || '');
   const currentPort = listenAddr.split(':').pop() || '';
   const initials = userNameInitial();
@@ -2350,9 +2502,19 @@ function renderSettings() {
           <div class="settings-desc">برای تست واقعی کانفیگ‌ها، پالس یک هستهٔ موقت Xray با SOCKS محلی اجرا می‌کند و از داخل تونل یک درخواست HTTP واقعی می‌فرستد.</div>
           <div class="kv"><span>نسخه</span><b>${xr.version ? 'Xray ' + fa(xr.version) : '—'}</b></div>
           <div class="kv"><span>مسیر شناسایی‌شده</span><b style="font-size:8.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis;direction:ltr">${esc(xr.path || '—')}</b></div>
+          <div class="kv"><span>مسیر اختصاصی پالس</span><b style="font-size:8.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis;direction:ltr">${esc(xru.managed_path || '/usr/local/lib/pulse/xray')}</b></div>
           <div class="kv"><span>آخرین بررسی</span><b style="font-size:9px">${xr.checked_at ? timeAgo(xr.checked_at) : '—'}</b></div>
+          <div class="kv"><span>به‌روزرسانی دستی</span><b>${xru.updating ? `<span class="chip amber"><span class="spin"></span> در حال اجرا…</span>` : xru.supported ? 'فعال' : 'غیرفعال'}</b></div>
+          ${xru.updating ? `<div class="warning-note">${icon('refresh')} <div data-xray-update-status>در حال دانلود نسخهٔ رسمی Xray، بررسی SHA256 و جایگزینی امن در مسیر اختصاصی پالس…</div></div>` : ''}
+          ${xrLast ? `<div class="${xrLast.ok ? 'help' : 'warning-note'}" style="margin-top:4px">${xrLast.ok ? `${icon('check')} آخرین به‌روزرسانی: Xray ${esc(xrLast.version || '')} · ${timeAgo(xrLast.at)}${xrLast.previous_version ? ` · نسخهٔ قبلی ${esc(xrLast.previous_version)}` : ''}` : `${icon('alert')} ${esc(xrLast.error || 'به‌روزرسانی Xray ناموفق بود')} · ${timeAgo(xrLast.at)}`}</div>` : ''}
           ${xr.available ? '' : `<div class="warning-note">${icon('alert')} <div>${esc(xr.error || 'هستهٔ Xray پیدا نشد')} — نصب: <code>sudo bash install.sh --force-xray</code> یا مسیر باینری را وارد کنید.</div></div>`}
           <div class="service-chips"><span class="chip violet">VMess</span><span class="chip violet">VLESS</span><span class="chip violet">Trojan</span><span class="chip violet">Shadowsocks</span><span class="chip violet">WireGuard</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 10px">
+            <button class="btn btn-sm btn-soft" type="button" data-action="xray-update" ${xru.updating || !xru.supported ? 'disabled' : ''}>${icon('download')} به‌روزرسانی Xray Core</button>
+            <span class="help">${xru.supported ? 'دانلود از GitHub رسمی XTLS/Xray-core همراه با بررسی SHA256 و اعتبارسنجی نسخه' : 'برای فعال‌سازی، یک‌بار install.sh را اجرا کنید یا دستور sudo pulse xray update را بزنید.'}</span>
+          </div>
+          ${xru.supported ? '' : `<div class="help" style="margin-bottom:8px"><code class="ltr" style="direction:ltr">sudo pulse xray update</code></div>`}
+          <div class="help" style="margin-bottom:8px">به‌روزرسانی دستی فقط فایل <code>/usr/local/lib/pulse/xray</code> را جایگزین می‌کند؛ Xray سیستم و سرویس‌های VPN هرگز تغییر نمی‌کنند یا ری‌استارت نمی‌شوند.</div>
           <form data-form="xray-settings">
             <div class="form-error"></div>
             <div class="form-grid" style="margin-top:8px">
@@ -2361,7 +2523,7 @@ function renderSettings() {
             </div>
             <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:9px;flex-wrap:wrap"><button class="btn btn-sm" type="button" data-action="xray-detect">${icon('refresh')} بررسی مجدد</button><button class="btn btn-sm btn-primary" type="submit">${icon('check')} ذخیره</button></div>
           </form>
-          <div class="help">نسخهٔ تست‌شده: Xray v26.11.9. نصب‌کننده یا Docker آن را نصب می‌کند؛ برای به‌روزرسانی دوباره install.sh را با <code>--force-xray</code> اجرا کنید.</div>
+          <div class="help">نصب‌کننده یا Docker نسخهٔ رسمی Xray را با بررسی SHA256 نصب می‌کند؛ برای نصب مجدد می‌توانید <code>install.sh --force-xray</code> را اجرا کنید.</div>
         </div>
       </div>
     </div>
@@ -2379,11 +2541,28 @@ function renderSettings() {
           <div class="form-error"></div>
         </form>
       </div>
+      <div class="panel settings-card" style="margin-bottom:16px">
+        <h2>${icon('database')} پاک‌سازی لاگ‌ها و داده‌های ذخیره‌شده <span class="chip amber" style="margin-inline-start:auto">غیرقابل بازگشت</span></h2>
+        <div class="settings-desc">رکوردهای قدیمی‌تر از بازهٔ انتخابی را از جدول‌های انتخاب‌شده حذف کنید. تنظیمات، کاربران، مانیتورها، ایجنت‌ها و قوانین حذف نمی‌شوند و رخدادهای در جریان حفظ می‌شوند. پاک‌سازی زمان‌بندی‌شدهٔ سامانه همچنان فعال می‌ماند.</div>
+        <form data-form="system-purge">
+          <div class="form-grid">
+            <div class="field"><label>حذف داده‌های قدیمی‌تر از</label><select class="select" name="period"><option value="1d">۱ روز پیش</option><option value="7d">۷ روز پیش</option><option value="30d" selected>۳۰ روز پیش</option><option value="90d">۹۰ روز پیش</option><option value="180d">۱۸۰ روز پیش</option><option value="365d">۱ سال پیش</option><option value="all">همهٔ رکوردها</option></select><div class="help">فقط رکوردهایی حذف می‌شوند که تاریخ ثبت آن‌ها قدیمی‌تر از این بازه باشد.</div></div>
+            <div class="field"><label>حجم فعلی پایگاه داده</label><input class="input" value="${bytes(storage.db_bytes || sys.db_bytes || 0)}" disabled></div>
+          </div>
+          <div class="tiny-label" style="margin-top:8px">دسته‌های داده (تعداد ردیف فعلی)</div>
+          <div class="form-grid" style="margin-top:4px">
+            ${purgeCats.map(([key, label]) => `<div class="field"><label class="check-row"><input type="checkbox" name="categories" value="${key}" ${defaultPurge.has(key) ? 'checked' : ''}> ${label} <span class="chip" style="margin-inline-start:auto">${num(storageCounts[key] || 0)} ردیف</span></label></div>`).join('')}
+          </div>
+          <div class="warning-note">${icon('alert')} <div>این عملیات برگشت‌پذیر نیست. پیش از پاک‌سازی در صورت نیاز از بخش «نسخه پشتیبان» خروجی بگیرید. رخدادهای در جریان (بسته‌نشده) حتی با گزینهٔ «همه» حذف نمی‌شوند.</div></div>
+          <div class="form-error"></div>
+          <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="btn btn-danger btn-sm" type="submit">${icon('trash')} پاک‌سازی انتخاب‌شده‌ها</button></div>
+        </form>
+      </div>
       <div class="settings-grid">
         <div class="panel settings-card">
           <h2>${icon('activity')} وضعیت سامانه</h2>
           <div class="sys-grid">
-            <div class="sys-item"><span>نسخه پالس</span><b>${esc(sys.version || '1.9.0')}</b></div>
+            <div class="sys-item"><span>نسخه پالس</span><b>${esc(sys.version || '1.10.0')}</b></div>
             <div class="sys-item"><span>زمان فعال بودن</span><b>${duration(sys.uptime_sec || 0)}</b></div>
             <div class="sys-item"><span>حجم پایگاه داده</span><b>${bytes(sys.db_bytes || 0)}</b></div>
             <div class="sys-item"><span>مانیتورها</span><b>${num(sys.monitors || 0)}</b></div>
@@ -2400,6 +2579,33 @@ function renderSettings() {
         </div>
       </div>
     </div>`;
+  if (xru.updating) startXrayUpdatePolling(false);
+}
+function startXrayUpdatePolling(initial = false) {
+  if (state.xrayPoll) return;
+  const tick = async () => {
+    if (state.view !== 'settings') { state.xrayPoll = null; return; }
+    try {
+      const data = await api('/api/xray/status');
+      const upd = data.update || {};
+      if (upd.updating) {
+        const statusEl = document.querySelector('[data-xray-update-status]');
+        if (statusEl) statusEl.textContent = 'در حال دانلود نسخهٔ رسمی Xray، بررسی SHA256 و جایگزینی امن در مسیر اختصاصی پالس…';
+        state.xrayPoll = setTimeout(tick, 1200);
+        return;
+      }
+      state.xrayPoll = null;
+      const last = upd.last;
+      if (last) {
+        toast(last.ok ? `Xray Core به ${last.version || 'نسخهٔ جدید'} به‌روزرسانی شد` : (last.error || 'به‌روزرسانی Xray ناموفق بود'), last.ok ? 'success' : 'error', 'Xray Core');
+      }
+      if (state.view === 'settings') await reloadSettingsPreserve('xray-settings');
+      return;
+    } catch {
+      state.xrayPoll = setTimeout(tick, 2000);
+    }
+  };
+  state.xrayPoll = setTimeout(tick, initial ? 800 : 500);
 }
 function requestSecure() { return location.protocol === 'https:'; }
 
@@ -2877,7 +3083,7 @@ async function openAgentDetail(id, opts = {}) {
   const body = `<div class="detail-hero">
     <div class="agent-ico agent-ico-pulse" style="width:46px;height:46px">${icon('agent')}</div>
     <div class="detail-title"><h2>${esc(a.name)} <span class="agent-online ${online ? '' : 'off'}" data-agent-detail-online><span class="dot"></span>${online ? 'آنلاین' : 'آفلاین'}</span></h2><div class="target" style="line-height:1.9"><span class="ltr">${esc(a.ip || 'بدون IP عمومی')}</span>${a.peer_ip && a.peer_ip !== a.ip ? ` <span class="chip" style="height:20px;padding:0 7px" title="آدرسی که اتصال ایجنت از آن دیده می‌شود">IP اتصال: <b class="ltr">${esc(a.peer_ip)}</b></span>` : ''}<div style="font-size:9.5px;color:var(--faint);margin-top:2px">${esc(a.hostname || '—')}${a.os ? ' · ' + esc(a.os) : ''}</div></div>${a.ip ? `<div class="agent-geo" data-agent-geo>در حال دریافت موقعیت و مالک IP…</div><div class="help" style="margin-top:2px">IP عمومی از سرویس‌های خارجی خوانده می‌شود؛ اگر سرور پشت NAT یا پروکسی باشد ممکن است با IP اصلی سرور متفاوت باشد.</div>` : ''}</div>
-    <div class="detail-actions"><button class="btn btn-sm" type="button" data-action="restart-agent" data-id="${a.id}">${icon('refresh')} ری‌استارت</button><button class="btn btn-sm" type="button" data-action="update-agent" data-id="${a.id}">${icon('download')} آپدیت ایجنت</button><button class="btn btn-sm" type="button" data-action="edit-agent" data-id="${a.id}">${icon('edit')} ویرایش</button><button class="btn btn-sm btn-soft" type="button" data-action="rotate-agent" data-id="${a.id}">${icon('key')} توکن جدید</button></div>
+    <div class="detail-actions"><button class="btn btn-sm" type="button" data-action="restart-agent" data-id="${a.id}">${icon('refresh')} ری‌استارت</button><button class="btn btn-sm" type="button" data-action="update-agent" data-id="${a.id}">${icon('download')} آپدیت ایجنت</button><button class="btn btn-sm" type="button" data-action="xray-update-agent" data-id="${a.id}">${icon('layers')} آپدیت Xray</button><button class="btn btn-sm" type="button" data-action="edit-agent" data-id="${a.id}">${icon('edit')} ویرایش</button><button class="btn btn-sm btn-soft" type="button" data-action="rotate-agent" data-id="${a.id}">${icon('key')} توکن جدید</button></div>
   </div>
   <div class="agent-connection detail-connection">
     <span class="agent-quality ${online ? 'great' : 'off'}" data-agent-detail-quality>${icon('signal')} ${online ? `${agentTransport(a) || 'زنده'} متصل` : 'قطع ارتباط'}</span>
@@ -3114,6 +3320,7 @@ async function onDocumentClick(e) {
     renderIncidents();
     return;
   }
+  if (e.target.closest('.agent-select-box') || e.target.closest('input[data-agent-select]')) return;
   const actionEl = e.target.closest('[data-action]');
   if (!actionEl) {
     if (!e.target.closest('.user-pop') && !e.target.closest('#avatar-btn')) closeUserMenu();
@@ -3265,6 +3472,57 @@ async function onDocumentClick(e) {
         toast('آپدیت ایجنت شروع شد؛ چند لحظه بعد نسخه را بررسی کنید.', 'success');
         break;
       }
+      case 'xray-update-agent': {
+        const ok = await confirmAction({ title: 'به‌روزرسانی Xray ایجنت', message: 'آخرین نسخهٔ رسمی Xray دانلود، با SHA256 بررسی و در مسیر اختصاصی پالس روی سرور جایگزین می‌شود. Xray سیستم و سرویس‌های VPN دست نمی‌خورند. ادامه می‌دهید؟', confirmText: 'به‌روزرسانی Xray', danger: true });
+        if (!ok) break;
+        const original = actionEl.innerHTML;
+        actionEl.disabled = true;
+        actionEl.innerHTML = `<span class="spin"></span> در حال به‌روزرسانی Xray…`;
+        try {
+          const res = await api(`/api/agents/${id}/command`, { method: 'POST', body: { action: 'xray_update' }, timeout: 300000 });
+          const r = res.result || {};
+          toast(r.xray_version ? `Xray ایجنت به ${r.xray_version} به‌روزرسانی شد` : 'Xray ایجنت با موفقیت به‌روزرسانی شد', 'success', 'Xray ایجنت');
+        } finally {
+          if (actionEl.isConnected) {
+            actionEl.disabled = false;
+            actionEl.innerHTML = original;
+          }
+        }
+        break;
+      }
+      case 'bulk-agent-command': {
+        const bulkAction = actionEl.dataset.bulkAction || '';
+        const ids = Array.from(state.selectedAgents || []).map(Number).filter((x) => x > 0);
+        if (!ids.length) { toast('ابتدا حداقل یک سرور را انتخاب کنید', 'warn'); break; }
+        const labels = { restart: ['ری‌استارت گروهی', 'ری‌استارت'], update: ['آپدیت ایجنت‌ها', 'آپدیت'], xray_update: ['آپدیت Xray ایجنت‌ها', 'به‌روزرسانی Xray'] };
+        const conf = labels[bulkAction] || [bulkAction, 'اجرا'];
+        const ok = await confirmAction({
+          title: conf[0],
+          message: `فرمان «${conf[1]}» برای ${num(ids.length)} سرور انتخاب‌شده ارسال شود؟${bulkAction === 'xray_update' ? ' نتیجهٔ هر سرور پس از پایان دانلود و بررسی SHA256 نمایش داده می‌شود.' : ''}`,
+          confirmText: conf[1],
+          danger: bulkAction === 'xray_update',
+        });
+        if (!ok) break;
+        const original = actionEl.innerHTML;
+        actionEl.disabled = true;
+        actionEl.innerHTML = `<span class="spin"></span> در حال ارسال…`;
+        let res = null;
+        try {
+          res = await api('/api/agents/bulk-command', { method: 'POST', body: { action: bulkAction, agent_ids: ids }, timeout: bulkAction === 'xray_update' ? 300000 : 90000 });
+        } finally {
+          if (actionEl.isConnected) {
+            actionEl.disabled = false;
+            actionEl.innerHTML = original;
+          }
+        }
+        state.selectedAgents = new Set();
+        syncAgentSelectionUI();
+        if (res) {
+          toast(`${num(res.succeeded || 0)} موفق از ${num(res.total || 0)} سرور`, res.failed ? 'warn' : 'success', 'فرمان گروهی');
+          openBulkAgentResults(bulkAction, res);
+        }
+        break;
+      }
       case 'edit-agent': {
         const a = state.agents.find((x) => x.id === id);
         if (a) { closeModal(true); openEditAgent(a); }
@@ -3347,6 +3605,29 @@ async function onDocumentClick(e) {
         const st = result.status || {};
         toast(st.available ? `Xray ${st.version} شناسایی شد` : (st.error || 'هستهٔ Xray پیدا نشد'), st.available ? 'success' : 'error', 'هستهٔ Xray');
         await reloadSettingsPreserve();
+        break;
+      }
+      case 'xray-update': {
+        const ok = await confirmAction({
+          title: 'به‌روزرسانی دستی Xray Core',
+          message: 'آخرین نسخهٔ رسمی Xray از GitHub دانلود، با فایل SHA256 بررسی و فقط در مسیر اختصاصی پالس (/usr/local/lib/pulse/xray) جایگزین می‌شود. Xray سیستم و سرویس‌های VPN دست نمی‌خورند. ادامه می‌دهید؟',
+          confirmText: 'به‌روزرسانی Xray',
+          danger: true,
+        });
+        if (!ok) break;
+        const original = actionEl.innerHTML;
+        actionEl.disabled = true;
+        actionEl.innerHTML = `<span class="spin"></span> در حال ثبت درخواست…`;
+        try {
+          const res = await api('/api/xray/update', { method: 'POST', body: { version: 'latest' } });
+          toast(res.message || 'درخواست به‌روزرسانی Xray ثبت شد', 'info', 'Xray Core');
+          startXrayUpdatePolling(true);
+        } finally {
+          if (actionEl.isConnected) {
+            actionEl.disabled = false;
+            actionEl.innerHTML = original;
+          }
+        }
         break;
       }
       case 'cf-disable': {
@@ -3435,8 +3716,9 @@ async function onDocumentClick(e) {
       }
       case 'notify-placeholder': {
         const form = actionEl.closest('form');
-        const area = form?.elements.namedItem('body_template');
-        if (area) {
+        let area = form?.elements.namedItem(state.notifyActiveField || 'body_template');
+        if (!area || typeof area.setRangeText !== 'function') area = form?.elements.namedItem('body_template');
+        if (area && typeof area.setRangeText === 'function') {
           const value = actionEl.dataset.value || '';
           const start = area.selectionStart ?? area.value.length;
           const end = area.selectionEnd ?? area.value.length;
@@ -3449,10 +3731,23 @@ async function onDocumentClick(e) {
       case 'notify-template-reset': {
         const form = actionEl.closest('form');
         if (form) {
+          const lang = form.elements.namedItem('notify_language')?.value || 'fa';
           const title = form.elements.namedItem('title_template');
           const body = form.elements.namedItem('body_template');
           if (title) title.value = DEFAULT_NOTIFY_TITLE;
-          if (body) body.value = DEFAULT_NOTIFY_BODY;
+          if (body) body.value = lang === 'en' ? DEFAULT_NOTIFY_BODY_EN : DEFAULT_NOTIFY_BODY;
+          notifyTemplatePreview(form);
+        }
+        break;
+      }
+      case 'notify-channel-reset': {
+        const form = actionEl.closest('form');
+        const channel = actionEl.dataset.channel || '';
+        if (form && ['telegram', 'push', 'webhook'].includes(channel)) {
+          const title = form.elements.namedItem(`${channel}_title_template`);
+          const body = form.elements.namedItem(`${channel}_body_template`);
+          if (title) title.value = '';
+          if (body) body.value = '';
           notifyTemplatePreview(form);
         }
         break;
@@ -3469,6 +3764,33 @@ async function onDocumentClick(e) {
 /* ------------------------------------------------------------------ change / input */
 async function onDocumentChange(e) {
   const el = e.target;
+  if (el.matches('[data-agent-select-all]')) {
+    state.selectedAgents = el.checked ? new Set((state.agents || []).map((a) => Number(a.id))) : new Set();
+    syncAgentSelectionUI();
+    return;
+  }
+  if (el.matches('[data-agent-select]')) {
+    const aid = Number(el.dataset.agentSelect);
+    if (el.checked) state.selectedAgents.add(aid);
+    else state.selectedAgents.delete(aid);
+    syncAgentSelectionUI();
+    return;
+  }
+  if (el.matches('[data-notify-language]')) {
+    const form = el.closest('form');
+    if (form) {
+      const body = form.elements.namedItem('body_template');
+      if (body && (!body.value.trim() || body.value === DEFAULT_NOTIFY_BODY || body.value === DEFAULT_NOTIFY_BODY_EN)) {
+        body.value = el.value === 'en' ? DEFAULT_NOTIFY_BODY_EN : DEFAULT_NOTIFY_BODY;
+      }
+      notifyTemplatePreview(form);
+    }
+    return;
+  }
+  if (el.id === 'notify-preview-channel') {
+    notifyTemplatePreview(el.closest('form'));
+    return;
+  }
   if (el.matches('[data-rule-toggle]')) {
     const id = Number(el.dataset.ruleToggle);
     const rule = state.rules.find((r) => r.id === id);
@@ -3766,11 +4088,18 @@ async function onDocumentSubmit(e) {
       await api('/api/settings', {
         method: 'PUT',
         body: {
+          notify_language: formVal(form, 'notify_language') || 'fa',
           notify_title_template: formVal(form, 'title_template'),
           notify_body_template: formVal(form, 'body_template'),
+          telegram_title_template: formVal(form, 'telegram_title_template'),
+          telegram_body_template: formVal(form, 'telegram_body_template'),
+          push_title_template: formVal(form, 'push_title_template'),
+          push_body_template: formVal(form, 'push_body_template'),
+          webhook_title_template: formVal(form, 'webhook_title_template'),
+          webhook_body_template: formVal(form, 'webhook_body_template'),
         },
       });
-      toast('قالب اعلان ذخیره شد', 'success');
+      toast('قالب‌ها و زبان اعلان ذخیره شد', 'success');
       await refreshNotificationsPreserve('notify-template');
       return;
     }
@@ -3823,6 +4152,24 @@ async function onDocumentSubmit(e) {
       const st = detected.status || {};
       toast(st.available ? `Xray ${st.version} آماده است` : (st.error || 'Xray پیدا نشد'), st.available ? 'success' : 'error', 'هستهٔ Xray');
       await reloadSettingsPreserve('xray-settings');
+      return;
+    }
+    if (mode === 'system-purge') {
+      const period = formVal(form, 'period') || '30d';
+      const categories = $$('input[name="categories"]:checked', form).map((el) => el.value);
+      if (!categories.length) throw new Error('حداقل یک دستهٔ داده را انتخاب کنید');
+      const periodLabel = form.querySelector('select[name="period"]')?.selectedOptions?.[0]?.textContent || period;
+      const ok = await confirmAction({
+        title: 'پاک‌سازی داده‌های ذخیره‌شده',
+        message: `داده‌های قدیمی‌تر از «${periodLabel}» از ${num(categories.length)} دستهٔ انتخاب‌شده برای همیشه حذف شوند؟ این عملیات برگشت‌پذیر نیست.`,
+        confirmText: 'پاک‌سازی کن',
+        danger: true,
+      });
+      if (!ok) return;
+      const res = await api('/api/system/purge', { method: 'POST', body: { period, categories } });
+      const deleted = Object.entries(res.deleted || {}).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${k}: ${num(n)}`).join(' · ');
+      toast(`${num(res.total || 0)} ردیف حذف شد${deleted ? ' — ' + deleted : ''}`, 'success', 'پاک‌سازی داده‌ها');
+      await reloadSettingsPreserve('');
       return;
     }
     throw new Error('فرم ناشناخته');

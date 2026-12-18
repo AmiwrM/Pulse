@@ -68,6 +68,9 @@ type App struct {
 	presenceMu sync.Mutex
 	linkSeen   map[int64]bool
 	restSeen   map[int64]int64
+
+	xrayUpdateMu sync.Mutex
+	xrayUpdate   xrayUpdateState
 }
 
 func New(cfg Config, logger *slog.Logger) (*App, error) {
@@ -137,6 +140,7 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	)
 	agentproto.RegisterServer(a.grpc, a)
 	a.migrateCFAccounts(conf)
+	a.loadXrayUpdateResult()
 	a.logger.Info("panel initialized", "addr", cfg.Addr, "db", cfg.DBPath)
 	a.logFor("xray").Info("xray status", "available", xrayStatus.Available,
 		"version", xrayStatus.Version, "path", xrayStatus.Path, "error", xrayStatus.Error)
@@ -208,6 +212,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/agents/{id}/metrics", a.requireAuth(a.handleAgentMetrics))
 	mux.HandleFunc("POST /api/agents/{id}/rotate", a.requireAuth(a.handleRotateAgent))
 	mux.HandleFunc("POST /api/agents/{id}/command", a.requireAuth(a.handleAgentCommand))
+	mux.HandleFunc("POST /api/agents/bulk-command", a.requireAuth(a.handleBulkAgentCommand))
 	mux.HandleFunc("GET /api/geo", a.requireAuth(a.handleGeoLookup))
 	mux.HandleFunc("PUT /api/agents/{id}", a.requireAuth(a.handleUpdateAgent))
 	mux.HandleFunc("DELETE /api/agents/{id}", a.requireAuth(a.handleDeleteAgent))
@@ -230,7 +235,10 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/test/webhook", a.requireAuth(a.handleTestWebhook))
 	mux.HandleFunc("GET /api/xray/status", a.requireAuth(a.handleXrayStatus))
 	mux.HandleFunc("POST /api/xray/detect", a.requireAuth(a.handleXrayDetect))
+	mux.HandleFunc("POST /api/xray/update", a.requireAuth(a.handleXrayUpdate))
 	mux.HandleFunc("POST /api/system/port", a.requireAuth(a.handleChangePanelPort))
+	mux.HandleFunc("GET /api/system/storage", a.requireAuth(a.handleSystemStorage))
+	mux.HandleFunc("POST /api/system/purge", a.requireAuth(a.handleSystemPurge))
 
 	mux.HandleFunc("GET /api/push/config", a.requireAuth(a.handlePushConfig))
 	mux.HandleFunc("POST /api/push/subscribe", a.requireAuth(a.handlePushSubscribe))

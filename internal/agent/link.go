@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,9 +13,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -46,6 +49,9 @@ type agentRunner struct {
 	ipMu     sync.Mutex
 	ipText   string
 	ipAt     time.Time
+
+	xrayUpdating   atomic.Bool
+	xrayUpdateFunc func(context.Context, string) (string, error)
 }
 
 type agentLinkConn struct {
@@ -403,6 +409,7 @@ func (r *agentRunner) serveLink(parent context.Context, link agentLinkConn, tran
 		Version: r.opts.Version, Hostname: snap.Hostname, OS: snap.OS, Arch: snap.Arch,
 		IP: r.cachedIP(), CanCheck: true, XrayAvailable: status.Available, XrayVersion: status.Version,
 		IntervalSec: int(liveInterval / time.Second),
+		Commands:    []string{agentproto.CommandRestart, agentproto.CommandUpdate, agentproto.CommandXrayUpdate},
 	}
 	if err := send(&agentproto.AgentEvent{Type: agentproto.EventHello, Hello: hello}); err != nil {
 		return err
@@ -492,13 +499,122 @@ func (r *agentRunner) handleCommand(ctx context.Context, cmd *agentproto.PanelCo
 	case agentproto.CommandRestart:
 		r.logger.Info("panel requested an agent restart")
 		go func() {
+			if cmd.RequestID != "" {
+				_ = send(&agentproto.AgentEvent{Type: agentproto.EventCommandResult, Command: &agentproto.CommandResult{
+					RequestID: cmd.RequestID, Command: agentproto.CommandRestart, OK: true, Message: "agent is restarting",
+				}})
+			}
 			time.Sleep(250 * time.Millisecond)
 			os.Exit(0)
 		}()
 	case agentproto.CommandUpdate:
 		r.logger.Info("panel requested an agent update")
-		go r.runSelfUpdate()
+		go func() {
+			if cmd.RequestID != "" {
+				_ = send(&agentproto.AgentEvent{Type: agentproto.EventCommandResult, Command: &agentproto.CommandResult{
+					RequestID: cmd.RequestID, Command: agentproto.CommandUpdate, OK: true, Message: "agent update started",
+				}})
+			}
+			r.runSelfUpdate()
+		}()
+	case agentproto.CommandXrayUpdate:
+		r.logger.Info("panel requested an Xray update", "version", cmd.Version)
+		go r.runXrayUpdate(cmd.RequestID, cmd.Version, send)
 	}
+}
+
+// runXrayUpdate installs a fresh Pulse-owned Xray core as root and reports the
+// outcome back over the live link. The system Xray used by a VPN panel is never
+// modified or restarted.
+func (r *agentRunner) runXrayUpdate(requestID, version string, send func(*agentproto.AgentEvent) error) {
+	result := &agentproto.CommandResult{RequestID: requestID, Command: agentproto.CommandXrayUpdate}
+	if !r.xrayUpdating.CompareAndSwap(false, true) {
+		result.Error = "another Xray update is already running"
+		_ = send(&agentproto.AgentEvent{Type: agentproto.EventCommandResult, Command: result})
+		return
+	}
+	defer r.xrayUpdating.Store(false)
+	if strings.TrimSpace(version) == "" {
+		version = "latest"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	output, err := r.performXrayUpdate(ctx, version)
+	if err != nil {
+		result.Error = err.Error()
+		r.logger.Warn("agent Xray update failed", "error", err)
+	} else {
+		result.OK = true
+		result.Message = strings.TrimSpace(output)
+	}
+	status := r.refreshXrayStatus(ctx)
+	result.XrayAvailable = status.Available
+	result.XrayVersion = status.Version
+	if err := send(&agentproto.AgentEvent{Type: agentproto.EventCommandResult, Command: result}); err != nil {
+		r.logger.Debug("sending Xray update result failed", "error", err)
+	}
+}
+
+func (r *agentRunner) performXrayUpdate(ctx context.Context, version string) (string, error) {
+	if r.xrayUpdateFunc != nil {
+		return r.xrayUpdateFunc(ctx, version)
+	}
+	return runRootXrayUpdate(ctx, version)
+}
+
+func (r *agentRunner) refreshXrayStatus(ctx context.Context) xray.Status {
+	detectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	status := r.xray.Detect(detectCtx)
+	managed := xray.NewEngine(xray.DefaultManagedBinaryPath)
+	if managedStatus := managed.Detect(detectCtx); managedStatus.Available {
+		current := r.xray.Status()
+		if !current.Available || current.Version != managedStatus.Version {
+			r.xray.SetBinary(xray.DefaultManagedBinaryPath)
+			status = r.xray.Detect(detectCtx)
+		}
+	}
+	return status
+}
+
+// runRootXrayUpdate runs the updater in a transient systemd unit so the agent's
+// ProtectSystem=full sandbox cannot block writing /usr/local/lib/pulse/xray.
+func runRootXrayUpdate(ctx context.Context, version string) (string, error) {
+	if version == "" {
+		version = "latest"
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return "", errors.New("executable path is unavailable")
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	if runner, err := exec.LookPath("systemd-run"); err == nil {
+		unit := fmt.Sprintf("pulse-agent-xray-%d", time.Now().UnixNano())
+		cmd := exec.CommandContext(ctx, runner,
+			"--unit="+unit, "--collect", "--quiet", "--wait", "--pipe",
+			"--property=Type=oneshot", "--", exe, "xray", "update", "--version", version)
+		out, err := cmd.CombinedOutput()
+		text := strings.TrimSpace(string(out))
+		if err != nil {
+			if text == "" {
+				text = err.Error()
+			}
+			return "", errors.New(text)
+		}
+		return text, nil
+	}
+	cmd := exec.CommandContext(ctx, exe, "xray", "update", "--version", version)
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return "", errors.New(text)
+	}
+	return text, nil
 }
 
 // runSelfUpdate starts the updater in a transient systemd unit so the current

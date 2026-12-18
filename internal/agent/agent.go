@@ -14,12 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"pulse/internal/agentproto"
 	"pulse/internal/model"
 )
 
 const (
-	Version         = "1.9.0"
-	ProtocolVersion = 2
+	Version         = "1.10.0"
+	ProtocolVersion = agentproto.ProtocolVersion
 )
 
 type Options struct {

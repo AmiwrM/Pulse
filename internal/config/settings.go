@@ -28,8 +28,16 @@ type Settings struct {
 	TelegramToken   string `json:"-"`
 	TelegramChatID  string `json:"telegram_chat_id"`
 
+	NotifyLanguage      string `json:"notify_language"`
 	NotifyTitleTemplate string `json:"notify_title_template"`
 	NotifyBodyTemplate  string `json:"notify_body_template"`
+
+	TelegramTitleTemplate string `json:"telegram_title_template"`
+	TelegramBodyTemplate  string `json:"telegram_body_template"`
+	PushTitleTemplate     string `json:"push_title_template"`
+	PushBodyTemplate      string `json:"push_body_template"`
+	WebhookTitleTemplate  string `json:"webhook_title_template"`
+	WebhookBodyTemplate   string `json:"webhook_body_template"`
 
 	WebPushEnabled bool `json:"webpush_enabled"`
 
@@ -55,6 +63,25 @@ const defaultNotifyBodyTemplate = `{emoji} <b>{title}</b>
 🧠 دلیل: {reason}
 📋 جزئیات: {details}
 🕒 {time}`
+
+const defaultNotifyBodyTemplateEN = `{emoji} <b>{title}</b>
+
+🖥 <b>{monitor}</b>
+🧠 Reason: {reason}
+📋 Details: {details}
+🕒 {time}`
+
+// DefaultNotifyTitleTemplate returns the built-in global notification title.
+func DefaultNotifyTitleTemplate() string { return "{emoji} {title}" }
+
+// DefaultNotifyBodyTemplate returns the built-in global body template for the
+// requested notification language.
+func DefaultNotifyBodyTemplate(lang string) string {
+	if strings.EqualFold(strings.TrimSpace(lang), "en") {
+		return defaultNotifyBodyTemplateEN
+	}
+	return defaultNotifyBodyTemplate
+}
 
 type reader interface {
 	AllSettings() (map[string]string, error)
@@ -84,6 +111,7 @@ func Load(st reader, wr writer) (*Settings, error) {
 		AgentDownloadURL:     defaultAgentDownloadURL(),
 		XrayBinary:           "xray",
 		XrayTestURL:          "https://www.gstatic.com/generate_204",
+		NotifyLanguage:       "fa",
 		NotifyTitleTemplate:  "{emoji} {title}",
 		NotifyBodyTemplate:   defaultNotifyBodyTemplate,
 	}
@@ -102,14 +130,24 @@ func Load(st reader, wr writer) (*Settings, error) {
 	s.TelegramEnabled = valBool(m, "telegram_enabled", false)
 	s.TelegramToken = m["telegram_token"]
 	s.TelegramChatID = m["telegram_chat_id"]
+	s.NotifyLanguage = strings.ToLower(strings.TrimSpace(val(m, "notify_language", s.NotifyLanguage)))
+	if s.NotifyLanguage != "en" {
+		s.NotifyLanguage = "fa"
+	}
 	s.NotifyTitleTemplate = m["notify_title_template"]
 	s.NotifyBodyTemplate = m["notify_body_template"]
-	if s.NotifyTitleTemplate == "" {
-		s.NotifyTitleTemplate = "{emoji} {title}"
+	if strings.TrimSpace(s.NotifyTitleTemplate) == "" {
+		s.NotifyTitleTemplate = DefaultNotifyTitleTemplate()
 	}
-	if s.NotifyBodyTemplate == "" {
-		s.NotifyBodyTemplate = defaultNotifyBodyTemplate
+	if strings.TrimSpace(s.NotifyBodyTemplate) == "" {
+		s.NotifyBodyTemplate = DefaultNotifyBodyTemplate(s.NotifyLanguage)
 	}
+	s.TelegramTitleTemplate = m["telegram_title_template"]
+	s.TelegramBodyTemplate = m["telegram_body_template"]
+	s.PushTitleTemplate = m["push_title_template"]
+	s.PushBodyTemplate = m["push_body_template"]
+	s.WebhookTitleTemplate = m["webhook_title_template"]
+	s.WebhookBodyTemplate = m["webhook_body_template"]
 	s.WebPushEnabled = valBool(m, "webpush_enabled", true)
 	s.WebhookURL = m["webhook_url"]
 	s.WebhookSecret = m["webhook_secret"]
@@ -168,8 +206,15 @@ func (s *Settings) Persist(wr writer) error {
 		"telegram_enabled":        boolStr(s.TelegramEnabled),
 		"telegram_token":          s.TelegramToken,
 		"telegram_chat_id":        s.TelegramChatID,
+		"notify_language":         s.NotifyLanguage,
 		"notify_title_template":   s.NotifyTitleTemplate,
 		"notify_body_template":    s.NotifyBodyTemplate,
+		"telegram_title_template": s.TelegramTitleTemplate,
+		"telegram_body_template":  s.TelegramBodyTemplate,
+		"push_title_template":     s.PushTitleTemplate,
+		"push_body_template":      s.PushBodyTemplate,
+		"webhook_title_template":  s.WebhookTitleTemplate,
+		"webhook_body_template":   s.WebhookBodyTemplate,
 		"webpush_enabled":         boolStr(s.WebPushEnabled),
 		"webhook_url":             s.WebhookURL,
 		"webhook_secret":          s.WebhookSecret,

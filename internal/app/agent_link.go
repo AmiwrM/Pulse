@@ -120,6 +120,9 @@ type agentSession struct {
 	pendingMu sync.Mutex
 	pending   map[string]chan checkOutcome
 
+	pendingCmdMu sync.Mutex
+	pendingCmd   map[string]chan agentproto.CommandResult
+
 	helloMu sync.RWMutex
 	hello   agentproto.Hello
 
@@ -148,6 +151,7 @@ func (a *App) newAgentSession(parent context.Context, ag *model.Agent, transport
 		sendFn:      send,
 		close:       closeFn,
 		pending:     map[string]chan checkOutcome{},
+		pendingCmd:  map[string]chan agentproto.CommandResult{},
 	}
 }
 
@@ -176,8 +180,23 @@ func (s *agentSession) shutdown(err error) {
 		s.setError(err)
 		s.cancel()
 		_ = s.close()
-		s.failPending(s.linkError())
+		err = s.linkError()
+		s.failPending(err)
+		s.failPendingCommands(err)
 	})
+}
+
+func (s *agentSession) failPendingCommands(err error) {
+	s.pendingCmdMu.Lock()
+	pending := s.pendingCmd
+	s.pendingCmd = map[string]chan agentproto.CommandResult{}
+	s.pendingCmdMu.Unlock()
+	for _, ch := range pending {
+		select {
+		case ch <- agentproto.CommandResult{OK: false, Error: err.Error()}:
+		default:
+		}
+	}
 }
 
 func (s *agentSession) failPending(err error) {
@@ -247,6 +266,90 @@ func (s *agentSession) handleEvent(ev *agentproto.AgentEvent) {
 		if ev.Check != nil {
 			s.resolve(*ev.Check)
 		}
+	case agentproto.EventCommandResult:
+		if ev.Command != nil {
+			s.resolveCommand(*ev.Command)
+		}
+	}
+}
+
+func (s *agentSession) resolveCommand(result agentproto.CommandResult) {
+	if result.Command == agentproto.CommandXrayUpdate {
+		s.helloMu.Lock()
+		s.hello.XrayAvailable = result.XrayAvailable
+		s.hello.XrayVersion = result.XrayVersion
+		s.helloMu.Unlock()
+		s.app.broadcastAgentLink(s, true)
+		if result.OK {
+			s.app.logFor("agent").Info("agent xray updated", "agent", s.agentName, "agent_id", s.agentID, "version", result.XrayVersion)
+		} else {
+			s.app.logFor("agent").Warn("agent xray update failed", "agent", s.agentName, "agent_id", s.agentID, "error", result.Error)
+		}
+	}
+	if strings.TrimSpace(result.RequestID) == "" {
+		return
+	}
+	s.pendingCmdMu.Lock()
+	ch := s.pendingCmd[result.RequestID]
+	delete(s.pendingCmd, result.RequestID)
+	s.pendingCmdMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- result:
+	default:
+	}
+}
+
+func (s *agentSession) supportsCommand(command string) bool {
+	if command != agentproto.CommandXrayUpdate {
+		return true
+	}
+	s.helloMu.RLock()
+	defer s.helloMu.RUnlock()
+	for _, c := range s.hello.Commands {
+		if c == command {
+			return true
+		}
+	}
+	return false
+}
+
+// runCommand sends a tracked command and waits for the agent's command_result
+// event. Restart/update use the fire-and-forget sendCommand path instead.
+func (s *agentSession) runCommand(ctx context.Context, cmd *agentproto.PanelCommand) (agentproto.CommandResult, error) {
+	if err := ctx.Err(); err != nil {
+		return agentproto.CommandResult{}, err
+	}
+	requestID := fmt.Sprintf("%d-cmd-%d", s.agentID, s.seq.Add(1))
+	cmd.RequestID = requestID
+	ch := make(chan agentproto.CommandResult, 1)
+	s.pendingCmdMu.Lock()
+	if s.ctx.Err() != nil {
+		s.pendingCmdMu.Unlock()
+		return agentproto.CommandResult{}, s.linkError()
+	}
+	s.pendingCmd[requestID] = ch
+	s.pendingCmdMu.Unlock()
+	defer func() {
+		s.pendingCmdMu.Lock()
+		delete(s.pendingCmd, requestID)
+		s.pendingCmdMu.Unlock()
+	}()
+	if err := s.sendCommand(cmd); err != nil {
+		return agentproto.CommandResult{}, err
+	}
+	select {
+	case out := <-ch:
+		if !out.OK && strings.TrimSpace(out.Error) == "" {
+			out.Error = "agent command failed"
+		}
+		return out, nil
+	case <-ctx.Done():
+		return agentproto.CommandResult{}, ctx.Err()
+	case <-s.ctx.Done():
+		return agentproto.CommandResult{}, s.linkError()
 	}
 }
 

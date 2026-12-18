@@ -18,7 +18,7 @@ import (
 
 const (
 	// ProtocolVersion is incremented whenever the link message contract changes.
-	ProtocolVersion = 3
+	ProtocolVersion = 4
 
 	// ServiceName is the fully qualified gRPC service name.
 	ServiceName = "pulse.agent.v1.AgentLink"
@@ -30,40 +30,55 @@ const (
 
 // Agent hello event.
 const (
-	EventHello  = "hello"
-	EventReport = "report"
-	EventCheck  = "check_result"
+	EventHello         = "hello"
+	EventReport        = "report"
+	EventCheck         = "check_result"
+	EventCommandResult = "command_result"
 )
 
 // Panel commands.
 const (
-	CommandHello   = "hello_ack"
-	CommandCheck   = "run_check"
-	CommandRestart = "restart"
-	CommandUpdate  = "update"
-	CommandError   = "error"
+	CommandHello      = "hello_ack"
+	CommandCheck      = "run_check"
+	CommandRestart    = "restart"
+	CommandUpdate     = "update"
+	CommandXrayUpdate = "xray_update"
+	CommandError      = "error"
 )
 
 // Hello is sent once when an agent opens a live link.
 type Hello struct {
-	Version       string `json:"version"`
-	Hostname      string `json:"hostname,omitempty"`
-	OS            string `json:"os,omitempty"`
-	Arch          string `json:"arch,omitempty"`
-	IP            string `json:"ip,omitempty"`
-	CanCheck      bool   `json:"can_check"`
-	XrayAvailable bool   `json:"xray_available"`
-	XrayVersion   string `json:"xray_version,omitempty"`
-	IntervalSec   int    `json:"interval_sec,omitempty"`
+	Version       string   `json:"version"`
+	Hostname      string   `json:"hostname,omitempty"`
+	OS            string   `json:"os,omitempty"`
+	Arch          string   `json:"arch,omitempty"`
+	IP            string   `json:"ip,omitempty"`
+	CanCheck      bool     `json:"can_check"`
+	XrayAvailable bool     `json:"xray_available"`
+	XrayVersion   string   `json:"xray_version,omitempty"`
+	IntervalSec   int      `json:"interval_sec,omitempty"`
+	Commands      []string `json:"commands,omitempty"`
 }
 
 // AgentEvent is the only message sent by an agent over the link.
 type AgentEvent struct {
-	Type   string             `json:"type"`
-	SentAt int64              `json:"sent_at,omitempty"`
-	Hello  *Hello             `json:"hello,omitempty"`
-	Report *model.AgentReport `json:"report,omitempty"`
-	Check  *CheckResult       `json:"check,omitempty"`
+	Type    string             `json:"type"`
+	SentAt  int64              `json:"sent_at,omitempty"`
+	Hello   *Hello             `json:"hello,omitempty"`
+	Report  *model.AgentReport `json:"report,omitempty"`
+	Check   *CheckResult       `json:"check,omitempty"`
+	Command *CommandResult     `json:"command_result,omitempty"`
+}
+
+// CommandResult reports the outcome of a panel command that expects feedback.
+type CommandResult struct {
+	RequestID     string `json:"request_id,omitempty"`
+	Command       string `json:"command"`
+	OK            bool   `json:"ok"`
+	Error         string `json:"error,omitempty"`
+	Message       string `json:"message,omitempty"`
+	XrayAvailable bool   `json:"xray_available,omitempty"`
+	XrayVersion   string `json:"xray_version,omitempty"`
 }
 
 // CheckRequest asks an agent to execute one monitor probe locally.
@@ -98,6 +113,8 @@ type PanelCommand struct {
 	IntervalSec   int           `json:"interval_sec,omitempty"`
 	AgentID       int64         `json:"agent_id,omitempty"`
 	AgentName     string        `json:"agent_name,omitempty"`
+	RequestID     string        `json:"request_id,omitempty"`
+	Version       string        `json:"version,omitempty"`
 	Message       string        `json:"message,omitempty"`
 	TestURL       string        `json:"test_url,omitempty"`
 	Check         *CheckRequest `json:"check,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"pulse/internal/agentproto"
 	"pulse/internal/model"
 )
 
@@ -30,7 +31,7 @@ func (a *App) handleAgentHello(w http.ResponseWriter, r *http.Request) {
 			"id": ag.ID, "name": ag.Name,
 		},
 		"server_version":      a.cfg.Version,
-		"protocol_version":    3,
+		"protocol_version":    agentproto.ProtocolVersion,
 		"report_interval_sec": 1,
 		"link":                true,
 		"transports":          []string{"grpc", "websocket"},
