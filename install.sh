@@ -19,7 +19,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-INSTALLER_VERSION="1.10.0"
+INSTALLER_VERSION="1.11.0"
 REPO_SLUG="${PULSE_REPO:-AmiwrM/Pulse}"
 BRANCH="${PULSE_BRANCH:-main}"
 REPO_URL="https://github.com/${REPO_SLUG}"
@@ -43,7 +43,7 @@ XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
 XRAY_DOWNLOAD_URL="${XRAY_DOWNLOAD_URL:-}"
 XRAY_OK=0
 XRAY_PATH=""
-PULSE_XRAY_PATH="${PULSE_XRAY_PATH:-/usr/local/lib/pulse/xray}"
+PULSE_XRAY_PATH="/usr/local/lib/pulse/xray"
 SSL_OK=0
 DNS_OK=1
 PUBLIC_BASE_URL=""
@@ -486,14 +486,15 @@ download_release_binary() {
     sum_line="$(grep " $asset\$" "$TMPDIR_INSTALL/SHA256SUMS" || true)"
     if [[ -n "$sum_line" ]]; then
       ( cd "$TMPDIR_INSTALL" && printf '%s\n' "$sum_line" | sha256sum -c - >/dev/null ) \
-        || { warn "Pulse release checksum verification failed."; return 1; }
+        || die "Pulse release checksum verification failed."
       log "Release checksum verified."
     else
-      warn "No checksum entry for $asset in SHA256SUMS; continuing."
+      die "Missing release checksum for $asset."
     fi
   else
-    warn "Release checksum file not found; continuing without checksum verification."
+    die "Cannot verify the Pulse binary: SHA256SUMS is unavailable."
   fi
+  chmod 0755 "$TMPDIR_INSTALL/$asset" || return 1
   if ! "$TMPDIR_INSTALL/$asset" --version >/dev/null 2>&1; then
     warn "Downloaded release binary is not runnable on this server; falling back to source build."
     return 1
@@ -530,6 +531,8 @@ log "Prepared $PULSE_BIN_VERSION ($PULSE_SRC_KIND)."
 # Install a Pulse-owned copy under /usr/local/lib/pulse and never overwrite or
 # restart an existing Xray binary/service that a VPN panel may be using.
 install_xray() {
+  [[ "$(readlink -m "$PULSE_XRAY_PATH")" == "$PULSE_XRAY_PATH" && ! -L "$PULSE_XRAY_PATH" ]] \
+    || die "Refusing a redirected Pulse Xray path."
   use_xray() {
     XRAY_PATH="$1"
     if [[ -x "$XRAY_PATH" ]] && "$XRAY_PATH" version >/dev/null 2>&1; then
@@ -604,15 +607,20 @@ install_xray() {
     return 0
   fi
   log "Xray archive SHA256 verified."
-  if ! unzip -q "$TMPDIR_INSTALL/xray.zip" xray -d "$TMPDIR_INSTALL" 2>/dev/null; then
-    unzip -q "$TMPDIR_INSTALL/xray.zip" -d "$TMPDIR_INSTALL" || return 0
-  fi
-  if [[ ! -f "$TMPDIR_INSTALL/xray" ]]; then
+  if ! unzip -q "$TMPDIR_INSTALL/xray.zip" xray -d "$TMPDIR_INSTALL" || [[ ! -f "$TMPDIR_INSTALL/xray" || -L "$TMPDIR_INSTALL/xray" ]]; then
     warn "Xray archive did not contain the xray binary."
     return 0
   fi
   install -d -m 0755 /usr/local/lib/pulse
-  install -m 0755 "$TMPDIR_INSTALL/xray" "$PULSE_XRAY_PATH"
+  local staged
+  staged="$(mktemp /usr/local/lib/pulse/.xray-XXXXXXXX)"
+  if ! install -m 0755 "$TMPDIR_INSTALL/xray" "$staged" || ! "$staged" version >/dev/null 2>&1; then
+    rm -f "$staged"
+    warn "Downloaded Xray cannot run. Keeping the existing binary."
+    use_xray "$PULSE_XRAY_PATH" || true
+    return 0
+  fi
+  mv -fT "$staged" "$PULSE_XRAY_PATH"
   if ! use_xray "$PULSE_XRAY_PATH"; then
     warn "The Pulse Xray copy is not runnable on this server."
     XRAY_OK=0
@@ -629,8 +637,8 @@ fi
 if [[ -f /var/lib/pulse/pulse.db ]]; then
   mkdir -p /var/backups
   log "Backing up existing Pulse data..."
-  tar czf "/var/backups/pulse-data-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib pulse 2>/dev/null || true
-  chmod 600 /var/backups/pulse-data-*.tar.gz 2>/dev/null || true
+  ( umask 077; tar czf "/var/backups/pulse-data-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib pulse ) \
+    || { systemctl start pulse || true; die "Backup failed. Installation stopped."; }
 fi
 if ! id pulse >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/pulse --create-home --shell /usr/sbin/nologin pulse
@@ -709,14 +717,14 @@ Description=Apply a Pulse panel port change requested from the UI
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'f=/var/lib/pulse/port-request; test -f "$f" || exit 0; p=$(head -c 16 "$f" | tr -cd "0-9"); rm -f "$f"; test -n "$p" || exit 0; exec /usr/local/bin/pulse port "$p"'
+ExecStart=:/bin/sh -c 'f=/var/lib/pulse/port-request; test -f "$f" || exit 0; p=$(timeout 3 runuser -u pulse -- head -c 16 "$f" | tr -cd "0-9"); rm -f "$f"; test -n "$p" || exit 0; exec /usr/local/bin/pulse port "$p"'
 UNIT
   cat >/etc/systemd/system/pulse-port.path <<'UNIT'
 [Unit]
 Description=Watch for Pulse panel port change requests
 
 [Path]
-PathChanged=/var/lib/pulse/port-request
+PathExists=/var/lib/pulse/port-request
 Unit=pulse-port.service
 
 [Install]
@@ -737,14 +745,15 @@ Description=Apply a Pulse Xray core update requested from the UI
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'f=/var/lib/pulse/xray-update-request; r=/var/lib/pulse/xray-update-result.json; test -f "$f" || exit 0; v=$(head -c 64 "$f" | tr -cd "A-Za-z0-9._-"); rm -f "$f"; test -n "$v" || v=latest; exec /usr/local/bin/pulse xray update --version "$v" --result-file "$r"'
+TimeoutStartSec=5min
+ExecStart=:/bin/sh -c 'f=/var/lib/pulse/xray-update-request; r=/var/lib/pulse/xray-update-result.json; test -f "$f" || exit 0; v=$(timeout 3 runuser -u pulse -- head -c 64 "$f" | tr -cd "A-Za-z0-9.+-"); rm -f "$f"; test -n "$v" || exit 1; exec /usr/local/bin/pulse xray update --version "$v" --result-file "$r"'
 UNIT
   cat >/etc/systemd/system/pulse-xray.path <<'UNIT'
 [Unit]
 Description=Watch for Pulse Xray update requests
 
 [Path]
-PathChanged=/var/lib/pulse/xray-update-request
+PathExists=/var/lib/pulse/xray-update-request
 Unit=pulse-xray.service
 
 [Install]
@@ -803,8 +812,13 @@ if [[ "$NO_ADMIN" -eq 0 ]]; then
       s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/}"; s="${s//$'\r'/}"
       printf '%s' "$s"
     }
-    printf '{"username":"%s","password":"%s"}' \
-      "$(json_escape "$ADMIN_USER")" "$(json_escape "$ADMIN_PASSWORD")" >"$TMPDIR_INSTALL/admin.json"
+    setup_token=""
+    if [[ -f /var/lib/pulse/pulse.db.setup-token ]]; then
+      setup_token="$(runuser -u pulse -- head -c 128 /var/lib/pulse/pulse.db.setup-token)"
+      [[ "$setup_token" =~ ^[A-Z2-7]+$ ]] || die "Invalid Pulse setup code."
+    fi
+    printf '{"username":"%s","password":"%s","setup_token":"%s"}' \
+      "$(json_escape "$ADMIN_USER")" "$(json_escape "$ADMIN_PASSWORD")" "$setup_token" >"$TMPDIR_INSTALL/admin.json"
     chmod 0600 "$TMPDIR_INSTALL/admin.json"
     SETUP_RESP="$(curl -fsS -X POST "http://127.0.0.1:$PORT/api/auth/setup" \
       -H 'Content-Type: application/json' --data-binary "@$TMPDIR_INSTALL/admin.json" 2>/dev/null || true)"
@@ -928,7 +942,7 @@ else
 fi
 if [[ "$ADMIN_CREATED" -eq 1 ]]; then
   echo " Admin      : $ADMIN_USER"
-  echo " Password   : $ADMIN_PASSWORD"
+  echo " Password   : sudo cat /root/pulse-admin-credentials.txt"
   echo " Credentials: /root/pulse-admin-credentials.txt (mode 600)"
 elif [[ "$ADMIN_EXISTING" -eq 1 ]]; then
   echo " Admin      : existing account preserved"
@@ -936,6 +950,9 @@ elif [[ "$ADMIN_FAILED" -eq 1 ]]; then
   echo " Admin      : not created automatically; open the panel setup screen"
 else
   echo " Admin      : not created (--no-admin); open the panel and finish setup"
+fi
+if [[ -f /var/lib/pulse/pulse.db.setup-token ]]; then
+  echo " Setup code : sudo cat /var/lib/pulse/pulse.db.setup-token"
 fi
 echo
 echo " Next steps:"

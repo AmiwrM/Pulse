@@ -87,6 +87,10 @@ func agentCommandTimeout(action string) time.Duration {
 
 func (a *App) executeAgentCommand(ctx context.Context, ag model.Agent, action, command string) (agentCommandResult, int) {
 	out := agentCommandResult{AgentID: ag.ID, Name: ag.Name}
+	if ctx.Err() != nil {
+		out.Error = ctx.Err().Error()
+		return out, http.StatusRequestTimeout
+	}
 	sess := a.links.get(ag.ID)
 	if sess == nil {
 		out.Error = "اتصال زندهٔ ایجنت برقرار نیست؛ ابتدا اتصال را بررسی کنید"
@@ -164,6 +168,10 @@ func (a *App) handleBulkAgentCommand(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for i, id := range ids {
+		if r.Context().Err() != nil {
+			results[i] = agentCommandResult{AgentID: id, Error: r.Context().Err().Error()}
+			continue
+		}
 		ag, err := a.db.GetAgent(id)
 		if err != nil {
 			results[i] = agentCommandResult{AgentID: id, OK: false, Error: "دریافت اطلاعات سرور ناموفق بود"}
@@ -173,17 +181,16 @@ func (a *App) handleBulkAgentCommand(w http.ResponseWriter, r *http.Request) {
 			results[i] = agentCommandResult{AgentID: id, OK: false, Error: "سرور پیدا نشد"}
 			continue
 		}
-		agent := *ag
+		sem <- struct{}{}
 		wg.Add(1)
 		go func(index int, ag model.Agent) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 			ctx, cancel := context.WithTimeout(r.Context(), agentCommandTimeout(action))
 			defer cancel()
 			out, _ := a.executeAgentCommand(ctx, ag, action, command)
 			results[index] = out
-		}(i, agent)
+		}(i, *ag)
 	}
 	wg.Wait()
 

@@ -1,8 +1,8 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=25';
-import { initI18n, getLang, setLang, translateDOM, translateText } from './i18n.js?v=25';
+import { lineChart, sparkline } from './charts.js?v=26';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=26';
 
 initI18n();
 
@@ -71,7 +71,6 @@ const state = {
 
 /* ------------------------------------------------------------------ format */
 const EN = getLang() === 'en';
-const LOCALE = EN ? 'en-US' : 'fa-IR';
 // Numbers are always Latin, even with the Persian font. Dates stay Jalali in
 // Persian, but use Latin digits too (fa-IR-u-nu-latn).
 const NUM_LOCALE = 'en-US';
@@ -89,7 +88,7 @@ function num(v, digits = 0) {
   return digits === 1 ? nf1.format(n) : nf0.format(n);
 }
 function fa(value) {
-  return String(value);
+  return latinize(value);
 }
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -118,10 +117,9 @@ function timeAgo(ts) {
   if (diff < 0) return EN ? 'just now' : 'همین حالا';
   if (diff < 10) return EN ? 'just now' : 'همین حالا';
   if (EN) {
-    if (diff < 60) return `${num(diff)} seconds ago`;
-    if (diff < 3600) return `${num(Math.floor(diff / 60))} minutes ago`;
-    if (diff < 86400) return `${num(Math.floor(diff / 3600))} hours ago`;
-    return `${num(Math.floor(diff / 86400))} days ago`;
+    const [scale, unit] = diff < 60 ? [1, 'second'] : diff < 3600 ? [60, 'minute'] : diff < 86400 ? [3600, 'hour'] : [86400, 'day'];
+    const value = Math.floor(diff / scale);
+    return `${num(value)} ${unit}${value === 1 ? '' : 's'} ago`;
   }
   if (diff < 60) return `${num(diff)} ثانیه پیش`;
   if (diff < 3600) return `${num(Math.floor(diff / 60))} دقیقه پیش`;
@@ -132,17 +130,9 @@ function dateTime(ts) { return ts ? dtFull.format(new Date(ts * 1000)) : '—'; 
 function dateShort(ts) { return ts ? dtShort.format(new Date(ts * 1000)) : '—'; }
 function bytes(n) {
   n = Number(n) || 0;
-  if (EN) {
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    if (n < 1024) return `${num(n)} B`;
-    let i = -1;
-    do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
-    return `${nf1.format(n)} ${units[i]}`;
-  }
-  if (n < 1024) return `${num(n)} بایت`;
-  const units = ['کیلوبایت', 'مگابایت', 'گیگابایت', 'ترابایت'];
-  let i = -1;
-  do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+  const units = EN ? ['B', 'KB', 'MB', 'GB', 'TB'] : ['بایت', 'کیلوبایت', 'مگابایت', 'گیگابایت', 'ترابایت'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return `${nf1.format(n)} ${units[i]}`;
 }
 function uptimePct(v) { return `${nf1.format(Number(v) || 0)}${EN ? '%' : '٪'}`; }
@@ -323,16 +313,16 @@ async function api(path, options = {}) {
     opts.signal = controller.signal;
     timer = setTimeout(() => controller.abort(), timeout);
   }
-  let res;
+  let res, text;
   try {
     res = await fetch(path, opts);
+    text = await res.text();
   } catch (e) {
     if (e?.name === 'AbortError') throw new ApiError('پاسخ سرور بیش از حد طول کشید؛ دوباره تلاش کنید.', 0);
     throw new ApiError('ارتباط با سرور برقرار نشد. اتصال شبکه را بررسی کنید.', 0);
   } finally {
     if (timer) clearTimeout(timer);
   }
-  const text = await res.text();
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch { /* non-json */ }
   const publicAuth = ['/api/auth/login', '/api/auth/setup', '/api/auth/state'];
@@ -343,7 +333,8 @@ async function api(path, options = {}) {
   if (!res.ok || (json && json.ok === false)) {
     throw new ApiError(json?.error || `خطا (${res.status})`, res.status);
   }
-  return json ? json.data : null;
+  if (!json || json.ok !== true) throw new ApiError(EN ? 'Invalid server response' : 'پاسخ سرور معتبر نیست', res.status);
+  return json.data;
 }
 
 /* ------------------------------------------------------------------ toast */
@@ -513,7 +504,7 @@ function startApp() {
   $('#avatar-btn').textContent = userNameInitial();
   document.title = EN
     ? `${translateText(state.auth?.site_title || 'Pulse')} | Command center`
-    : `${state.auth?.site_title || 'پالس'} | مرکز فرمان`;
+    : `${latinize(state.auth?.site_title || 'پالس')} | مرکز فرمان`;
   connectSSE();
   if (!location.hash || location.hash === '#' || location.hash === '#/') {
     history.replaceState(null, '', '#/dashboard');
@@ -565,6 +556,7 @@ function renderAuth(mode, message = '') {
       ${isSetup ? `<div class="setup-note">${icon('shield')} این حساب فقط روی سرور شما ذخیره می‌شود. یک رمز عبور قوی انتخاب کنید و دسترسی پنل را با HTTPS محدود کنید.</div>` : ''}
       <form class="auth-form" data-form="${isSetup ? 'setup' : 'login'}" novalidate>
         <div class="form-error ${err ? 'show' : ''}" data-auth-error>${esc(err)}</div>
+        ${isSetup ? `<div class="field"><label for="setup-token">کد راه‌اندازی</label><input class="input ltr" id="setup-token" name="setup_token" type="password" autocomplete="one-time-code" required><div class="help">کد را از فایل pulse.db.setup-token کنار دیتابیس سرور بخوانید.</div></div>` : ''}
         <div class="field"><label for="auth-user">نام کاربری</label><input class="input" style="direction:ltr;text-align:left" id="auth-user" name="username" autocomplete="username" value="${isSetup ? 'admin' : ''}" placeholder="admin" required></div>
         <div class="field"><label for="auth-pass">رمز عبور</label>
           <div class="password-wrap"><input class="input" style="direction:ltr;text-align:left" id="auth-pass" name="password" type="password" autocomplete="${isSetup ? 'new-password' : 'current-password'}" placeholder="••••••••" required><button class="password-toggle" type="button" data-action="toggle-password" aria-label="نمایش یا مخفی کردن رمز">${icon('eye')}</button></div>
@@ -573,7 +565,7 @@ function renderAuth(mode, message = '') {
         ${isSetup ? `<div class="field"><label for="auth-pass2">تکرار رمز عبور</label><input class="input" style="direction:ltr;text-align:left" id="auth-pass2" name="confirm" type="password" autocomplete="new-password" placeholder="••••••••" required></div>` : ''}
         <button class="btn btn-primary" type="submit">${isSetup ? 'ساخت حساب و شروع' : 'ورود به پالس'} ${icon('arrow')}</button>
       </form>
-      <div class="auth-foot"><span>پالس نسخه ${fa(state.auth?.version || '1.6.0')}</span><span>${icon('shield')} اتصال امن</span></div>
+      <div class="auth-foot"><span>پالس نسخه ${esc(fa(state.auth?.version || ''))}</span><span>${icon('shield')} ${requestSecure() ? 'اتصال امن' : 'اتصال بدون HTTPS'}</span></div>
     </div>
   </div>`;
   if (isSetup) {
@@ -607,7 +599,8 @@ function sessionExpired() {
 }
 
 async function logout() {
-  try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch { /* ignore */ }
+  try { await api('/api/auth/logout', { method: 'POST', body: {} }); }
+  catch (e) { toast(e.message, 'error'); return; }
   state.auth = { ...(state.auth || {}), authenticated: false };
   if (state.sse) { state.sse.close(); state.sse = null; }
   setLive(false);
@@ -631,7 +624,7 @@ async function submitAuth(form) {
   if (mode === 'setup' && password.length < 8) { if (err) { err.textContent = 'رمز عبور باید حداقل 8 کاراکتر باشد'; err.classList.add('show'); } return; }
   if (btn) { btn.disabled = true; btn.innerHTML = 'در حال بررسی…'; }
   try {
-    if (mode === 'setup') await api('/api/auth/setup', { method: 'POST', body: { username, password } });
+    if (mode === 'setup') await api('/api/auth/setup', { method: 'POST', body: { username, password, setup_token: formVal(form, 'setup_token') } });
     else await api('/api/auth/login', { method: 'POST', body: { username, password } });
     const st = await api('/api/auth/state');
     state.auth = st;
@@ -903,7 +896,7 @@ function updateShell(view) {
   $('#page-sub').textContent = meta.sub;
   const translatedTitle = EN ? translateText(meta.title) : meta.title;
   const siteTitle = state.auth?.site_title || (EN ? 'Pulse' : 'پالس');
-  document.title = `${translatedTitle} | ${EN ? translateText(siteTitle) : siteTitle}`;
+  document.title = `${translatedTitle} | ${EN ? translateText(siteTitle) : latinize(siteTitle)}`;
   $$('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.route === view));
   updateBadges();
 }
@@ -1625,12 +1618,17 @@ function renderIncidents() {
 }
 
 /* ------------------------------------------------------------------ logs */
-const LOG_CATEGORY_LABELS = {
+const LOG_CATEGORY_LABELS = EN ? {
   all: 'All', panel: 'Panel', scheduler: 'Scheduler', monitor: 'Monitor',
   xray: 'Xray', cloudflare: 'Cloudflare', notify: 'Notifications', agent: 'Agent',
   security: 'Security', api: 'API',
+} : {
+  all: 'همه', panel: 'پنل', scheduler: 'زمان‌بند', monitor: 'مانیتور',
+  xray: 'Xray', cloudflare: 'کلادفلر', notify: 'اعلان‌ها', agent: 'ایجنت',
+  security: 'امنیت', api: 'API',
 };
-const LOG_LEVEL_LABELS = { all: 'All', debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' };
+const LOG_LEVEL_LABELS = EN ? { all: 'All', debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }
+  : { all: 'همه', debug: 'اشکال‌زدایی', info: 'اطلاع', warn: 'هشدار', error: 'خطا' };
 
 function logCategoryLabel(category) { return LOG_CATEGORY_LABELS[category] || category || '—'; }
 function logLevelLabel(level) { return LOG_LEVEL_LABELS[level] || level || '—'; }
@@ -1674,11 +1672,11 @@ async function refreshLogsList() {
     }
   }
   const count = $('[data-log-count]');
-  if (count) count.textContent = `${num(state.logs.length)} events`;
+  if (count) count.textContent = `${num(state.logs.length)} ${EN ? 'events' : 'رویداد'}`;
 }
 function logsListHTML() {
   if (!state.logs.length) {
-    return `<div class="empty" style="padding:36px 16px"><div class="empty-ico" style="width:46px;height:46px">${icon('terminal')}</div><h3 style="font-size:12px">No logs in this category</h3><p style="font-size:10px">Change the filters or wait for new events to appear here.</p></div>`;
+    return `<div class="empty" style="padding:36px 16px"><div class="empty-ico" style="width:46px;height:46px">${icon('terminal')}</div><h3 style="font-size:12px">${EN ? 'No logs in this category' : 'لاگی در این دسته نیست'}</h3><p style="font-size:10px">${EN ? 'Change the filters or wait for new events to appear here.' : 'فیلترها را تغییر دهید یا منتظر رویدادهای تازه بمانید.'}</p></div>`;
   }
   return state.logs.map((entry) => {
     let detail = entry.detail || '';
@@ -1692,7 +1690,7 @@ function logsListHTML() {
         <span class="log-time">${dateTime(entry.at)}</span>
       </div>
       <div class="log-message">${esc(entry.message)}</div>
-      ${detail ? `<details class="log-detail"><summary>Technical details</summary><pre>${esc(detail)}</pre></details>` : ''}
+      ${detail ? `<details class="log-detail"><summary>${EN ? 'Technical details' : 'جزئیات فنی'}</summary><pre>${esc(detail)}</pre></details>` : ''}
     </article>`;
   }).join('');
 }
@@ -1701,17 +1699,17 @@ function renderLogs() {
   const levels = Object.keys(LOG_LEVEL_LABELS).map((key) => `<option value="${key}" ${state.logLevel === key ? 'selected' : ''}>${LOG_LEVEL_LABELS[key]}</option>`).join('');
   $('#view').innerHTML = `
     <div class="page-toolbar log-toolbar">
-      <div class="search-box">${icon('search')}<input id="log-search" placeholder="Search messages or details…" value="${esc(state.logQuery)}" autocomplete="off"></div>
-      <select class="select" id="log-category" aria-label="Log category">${categories}</select>
-      <select class="select" id="log-level" aria-label="Log level">${levels}</select>
+      <div class="search-box">${icon('search')}<input id="log-search" placeholder="${EN ? 'Search messages or details…' : 'جستجوی پیام یا جزئیات…'}" value="${esc(state.logQuery)}" autocomplete="off"></div>
+      <select class="select" id="log-category" aria-label="${EN ? 'Log category' : 'دستهٔ لاگ'}">${categories}</select>
+      <select class="select" id="log-level" aria-label="${EN ? 'Log level' : 'سطح لاگ'}">${levels}</select>
       <div class="toolbar-spacer"></div>
-      <div class="page-summary"><span class="badge-dot"><span class="dot"></span><span data-log-count>${num(state.logs.length)} events</span></span></div>
-      <label class="log-auto-refresh"><span>Auto refresh</span><span class="switch"><input id="log-auto-refresh" type="checkbox" ${state.logAutoRefresh ? 'checked' : ''}><span></span></span></label>
-      <button class="btn btn-sm btn-soft" type="button" data-action="refresh-logs">${icon('refresh')} Refresh</button>
+      <div class="page-summary"><span class="badge-dot"><span class="dot"></span><span data-log-count>${num(state.logs.length)} ${EN ? 'events' : 'رویداد'}</span></span></div>
+      <label class="log-auto-refresh"><span>${EN ? 'Auto refresh' : 'بازخوانی خودکار'}</span><span class="switch"><input id="log-auto-refresh" type="checkbox" ${state.logAutoRefresh ? 'checked' : ''}><span></span></span></label>
+      <button class="btn btn-sm btn-soft" type="button" data-action="refresh-logs">${icon('refresh')} ${EN ? 'Refresh' : 'بازخوانی'}</button>
     </div>
     <div class="banner">
       <div class="banner-ico">${icon('terminal')}</div>
-      <div class="banner-body"><b>Pulse structured logs</b><p>Panel, scheduler, monitor, Xray, Cloudflare, notifications, agent, security and API events are kept in separate categories. Logs can be refreshed manually or automatically every 4 seconds.</p></div>
+      <div class="banner-body"><b>${EN ? 'Pulse logs' : 'لاگ‌های پالس'}</b><p>${EN ? 'Filter events by category or level. Refresh manually or automatically every 4 seconds.' : 'رویدادها را بر اساس دسته یا سطح فیلتر کنید. فهرست را دستی یا خودکار هر 4 ثانیه به‌روز کنید.'}</p></div>
     </div>
     <div class="log-list" id="log-list">${logsListHTML()}</div>`;
 }
@@ -1752,11 +1750,15 @@ function agentTransport(a) {
 function transportChipClass(a) {
   return a.transport === 'gRPC' ? 'violet' : a.transport === 'WebSocket' ? 'cyan' : '';
 }
+// Older databases can contain incomplete telemetry from previous agents.
+function agentDetails(a) {
+  const objects = (list) => Array.isArray(list) ? list.filter((v) => v && typeof v === 'object') : [];
+  return { services: objects(a.services), wg: objects(a.wireguard).map((v) => ({ ...v, peers: objects(v.peers) })) };
+}
 function agentCard(a) {
   const q = agentQuality(a);
   const transport = agentTransport(a);
-  const services = Array.isArray(a.services) ? a.services : [];
-  const wg = Array.isArray(a.wireguard) ? a.wireguard : [];
+  const { services, wg } = agentDetails(a);
   const serviceOnline = services.filter((s) => s.active).length;
   const selected = (state.selectedAgents || new Set()).has(Number(a.id));
   return `<article class="panel agent-card" data-action="open-agent" data-id="${a.id}" role="button" tabindex="0">
@@ -1782,7 +1784,7 @@ function agentCard(a) {
       <div class="telemetry-item" data-agent-net><b style="direction:ltr">${a.net_rx_bps ? bytes(a.net_rx_bps) + '/s' : '—'}</b><span>دریافت</span></div>
     </div>
     ${services.length ? `<div class="service-chips">${services.slice(0, 5).map((s) => `<span class="service-chip ${s.active ? '' : 'off'}"><span class="dot"></span>${esc(s.name)}</span>`).join('')}${services.length > 5 ? `<span class="service-chip">+${num(services.length - 5)}</span>` : ''}</div>` : ''}
-    <div class="agent-foot"><span data-agent-foot>${wg.length ? `${icon('link')} ${num(wg.length)} اینترفیس WireGuard` : services.length ? `${icon('sliders')} ${num(serviceOnline)} از ${num(services.length)} سرویس فعال` : q.online ? `ارتباط ${transport || 'زنده'} برقرار است` : 'آخرین گزارش ' + timeAgo(a.last_seen)}</span><span data-agent-version>${a.version ? 'v' + fa(a.version) : ''} · ${timeAgo(a.last_seen)}</span></div>
+    <div class="agent-foot"><span data-agent-foot>${wg.length ? `${icon('link')} ${num(wg.length)} اینترفیس WireGuard` : services.length ? `${icon('sliders')} ${num(serviceOnline)} از ${num(services.length)} سرویس فعال` : q.online ? `ارتباط ${esc(transport || 'زنده')} برقرار است` : 'آخرین گزارش ' + timeAgo(a.last_seen)}</span><span data-agent-version>${a.version ? 'v' + esc(fa(a.version)) : ''} · ${timeAgo(a.last_seen)}</span></div>
   </article>`;
 }
 
@@ -1829,8 +1831,7 @@ function updateAgentCard(a) {
   if (ram) ram.textContent = a.ram_total ? bytes(a.ram_total) : '—';
   const net = card.querySelector('[data-agent-net] b');
   if (net) net.textContent = a.net_rx_bps ? bytes(a.net_rx_bps) + '/s' : '—';
-  const services = Array.isArray(a.services) ? a.services : [];
-  const wg = Array.isArray(a.wireguard) ? a.wireguard : [];
+  const { services, wg } = agentDetails(a);
   const foot = card.querySelector('[data-agent-foot]');
   if (foot) {
     foot.innerHTML = wg.length
@@ -1909,13 +1910,17 @@ function syncAgentSelectionUI() {
   const count = agents.filter((a) => selected.has(Number(a.id))).length;
   const all = document.querySelector('[data-agent-select-all]');
   if (all) {
+    all.disabled = !!state.bulkBusy;
     all.checked = agents.length > 0 && count === agents.length;
     all.indeterminate = count > 0 && count < agents.length;
   }
   const label = document.querySelector('[data-agent-selected-count]');
   if (label) label.textContent = `${num(count)} سرور انتخاب شده`;
-  $$('[data-action="bulk-agent-command"]').forEach((btn) => { btn.disabled = count === 0; });
-  $$('[data-agent-select]').forEach((box) => { box.checked = selected.has(Number(box.dataset.agentSelect)); });
+  $$('[data-action="bulk-agent-command"]').forEach((btn) => { btn.disabled = !!state.bulkBusy || count === 0; });
+  $$('[data-agent-select]').forEach((box) => {
+    box.disabled = !!state.bulkBusy;
+    box.checked = selected.has(Number(box.dataset.agentSelect));
+  });
 }
 
 function renderServers() {
@@ -2192,10 +2197,10 @@ async function loadNotificationsData() {
 function captureNotificationDrafts() {
   const drafts = {};
   $$('#view form[data-form]').forEach((form) => {
-    const fields = {};
+    const fields = [];
     Array.from(form.elements).forEach((el) => {
       if (!el.name) return;
-      fields[el.name] = { value: el.value, checked: !!el.checked };
+      fields.push({ name: el.name, value: el.value, checked: !!el.checked });
     });
     drafts[form.dataset.form] = fields;
   });
@@ -2207,8 +2212,9 @@ function restoreNotificationDrafts(drafts, except = '') {
     if (formName === except) return;
     const form = $(`#view form[data-form="${formName}"]`);
     if (!form) return;
-    Object.entries(fields).forEach(([name, field]) => {
-      const el = form.elements.namedItem(name);
+    fields.forEach((field) => {
+      let el = form.elements.namedItem(field.name);
+      if (el && !el.nodeType) el = Array.from(el).find((item) => item.value === field.value);
       if (!el || el.nodeType !== 1) return;
       try { el.value = field.value; el.checked = field.checked; } catch { /* ignore */ }
     });
@@ -2400,16 +2406,23 @@ function notifyTemplatePreview(form) {
   const escapeHTML = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const renderPlain = (value) => String(value || '').replace(/\{[a-z_]+\}/g, (m) => sample[m] ?? m);
   const renderHTML = (value) => String(value || '').replace(/\{[a-z_]+\}/g, (m) => escapeHTML(sample[m] ?? m));
-  const title = renderPlain(titleTpl);
-  const html = renderHTML(bodyTpl);
+  if (channel === 'push') sample['{channel}'] = 'webpush';
+  const title = latinize(renderPlain(titleTpl));
+  let template = bodyTpl;
+  if (channel === 'telegram' && titleTpl !== DEFAULT_NOTIFY_TITLE) {
+    template = template.includes('{title}')
+      ? template.replaceAll('{emoji} <b>{title}</b>', '<b>{title}</b>').replaceAll('{title}', () => titleTpl)
+      : `${titleTpl}\n\n${template}`;
+  }
+  const html = latinize(renderHTML(template)).replace(/<br\s*\/?>/gi, '\n');
   const plain = (() => {
     const stripped = html.replace(/<[^>]*>/g, '');
     const ta = document.createElement('textarea');
     ta.innerHTML = stripped;
     return ta.value;
   })();
-  preview.textContent = `${title}\n\n${plain}`;
-  if (previewHTML) previewHTML.textContent = `${title}\n\n${html}`;
+  preview.textContent = channel === 'telegram' ? plain : `${title}\n\n${plain}`;
+  if (previewHTML) previewHTML.textContent = channel === 'telegram' ? html : `${title}\n\n${html}`;
 }
 
 function bindNotifyTemplateEditor() {
@@ -2478,8 +2491,8 @@ function renderSettings() {
           </form>
           <div class="panel settings-card">
             <h2>${icon('database')} نسخه پشتیبان</h2>
-            <div class="settings-desc">خروجی JSON از مانیتورها، قوانین، ایجنت‌ها و تنظیمات (بدون توکن‌ها و رمزها).</div>
-            <div class="backup-box">${icon('database')}<div><b>پشتیبان کامل پیکربندی</b><span>ذخیره روی سیستم شما</span></div><button class="btn btn-sm" type="button" data-action="download-backup">${icon('download')} دانلود</button></div>
+            <div class="settings-desc">${EN ? 'JSON export omits credentials, private monitor options and full history. Store it securely.' : 'رمزها، تنظیمات خصوصی مانیتورها و تاریخچهٔ کامل در خروجی JSON نیستند. فایل را در جای امن نگه دارید.'}</div>
+            <div class="backup-box">${icon('database')}<div><b>${EN ? 'Configuration export' : 'خروجی پیکربندی'}</b><span>ذخیره روی سیستم شما</span></div><button class="btn btn-sm" type="button" data-action="download-backup">${icon('download')} دانلود</button></div>
             ${state.installPrompt ? `<div class="backup-box">${icon('smartphone')}<div><b>نصب پالس روی دستگاه</b><span>دسترسی سریع و اعلان پایدار</span></div><button class="btn btn-sm btn-soft" type="button" data-action="install-pwa">${icon('download')} نصب</button></div>` : ''}
           </div>
         </div>
@@ -2500,7 +2513,7 @@ function renderSettings() {
         <div class="panel settings-card">
           <h2>${icon('layers')} هستهٔ Xray <span class="chip ${xr.available ? 'green' : 'amber'}" style="margin-inline-start:auto">${xr.available ? 'آماده' : 'شناسایی نشده'}</span></h2>
           <div class="settings-desc">برای تست واقعی کانفیگ‌ها، پالس یک هستهٔ موقت Xray با SOCKS محلی اجرا می‌کند و از داخل تونل یک درخواست HTTP واقعی می‌فرستد.</div>
-          <div class="kv"><span>نسخه</span><b>${xr.version ? 'Xray ' + fa(xr.version) : '—'}</b></div>
+          <div class="kv"><span>نسخه</span><b>${xr.version ? 'Xray ' + esc(fa(xr.version)) : '—'}</b></div>
           <div class="kv"><span>مسیر شناسایی‌شده</span><b style="font-size:8.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis;direction:ltr">${esc(xr.path || '—')}</b></div>
           <div class="kv"><span>مسیر اختصاصی پالس</span><b style="font-size:8.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis;direction:ltr">${esc(xru.managed_path || '/usr/local/lib/pulse/xray')}</b></div>
           <div class="kv"><span>آخرین بررسی</span><b style="font-size:9px">${xr.checked_at ? timeAgo(xr.checked_at) : '—'}</b></div>
@@ -2546,14 +2559,14 @@ function renderSettings() {
         <div class="settings-desc">رکوردهای قدیمی‌تر از بازهٔ انتخابی را از جدول‌های انتخاب‌شده حذف کنید. تنظیمات، کاربران، مانیتورها، ایجنت‌ها و قوانین حذف نمی‌شوند و رخدادهای در جریان حفظ می‌شوند. پاک‌سازی زمان‌بندی‌شدهٔ سامانه همچنان فعال می‌ماند.</div>
         <form data-form="system-purge">
           <div class="form-grid">
-            <div class="field"><label>حذف داده‌های قدیمی‌تر از</label><select class="select" name="period"><option value="1d">۱ روز پیش</option><option value="7d">۷ روز پیش</option><option value="30d" selected>۳۰ روز پیش</option><option value="90d">۹۰ روز پیش</option><option value="180d">۱۸۰ روز پیش</option><option value="365d">۱ سال پیش</option><option value="all">همهٔ رکوردها</option></select><div class="help">فقط رکوردهایی حذف می‌شوند که تاریخ ثبت آن‌ها قدیمی‌تر از این بازه باشد.</div></div>
+            <div class="field"><label>حذف داده‌های قدیمی‌تر از</label><select class="select" name="period"><option value="1d">1 روز پیش</option><option value="7d">7 روز پیش</option><option value="30d" selected>30 روز پیش</option><option value="90d">90 روز پیش</option><option value="180d">180 روز پیش</option><option value="365d">1 سال پیش</option><option value="all">همهٔ رکوردها</option></select><div class="help">فقط رکوردهایی حذف می‌شوند که تاریخ ثبت آن‌ها قدیمی‌تر از این بازه باشد.</div></div>
             <div class="field"><label>حجم فعلی پایگاه داده</label><input class="input" value="${bytes(storage.db_bytes || sys.db_bytes || 0)}" disabled></div>
           </div>
           <div class="tiny-label" style="margin-top:8px">دسته‌های داده (تعداد ردیف فعلی)</div>
           <div class="form-grid" style="margin-top:4px">
             ${purgeCats.map(([key, label]) => `<div class="field"><label class="check-row"><input type="checkbox" name="categories" value="${key}" ${defaultPurge.has(key) ? 'checked' : ''}> ${label} <span class="chip" style="margin-inline-start:auto">${num(storageCounts[key] || 0)} ردیف</span></label></div>`).join('')}
           </div>
-          <div class="warning-note">${icon('alert')} <div>این عملیات برگشت‌پذیر نیست. پیش از پاک‌سازی در صورت نیاز از بخش «نسخه پشتیبان» خروجی بگیرید. رخدادهای در جریان (بسته‌نشده) حتی با گزینهٔ «همه» حذف نمی‌شوند.</div></div>
+          <div class="warning-note">${icon('alert')} <div>حذف دائمی است. خروجی JSON شامل تاریخچهٔ کامل نیست. برای بازیابی همهٔ داده‌ها، پیش از حذف از دیتابیس نسخهٔ پشتیبان بگیرید. رخدادهای باز حفظ می‌شوند.</div></div>
           <div class="form-error"></div>
           <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="btn btn-danger btn-sm" type="submit">${icon('trash')} پاک‌سازی انتخاب‌شده‌ها</button></div>
         </form>
@@ -2562,7 +2575,7 @@ function renderSettings() {
         <div class="panel settings-card">
           <h2>${icon('activity')} وضعیت سامانه</h2>
           <div class="sys-grid">
-            <div class="sys-item"><span>نسخه پالس</span><b>${esc(sys.version || '1.10.0')}</b></div>
+            <div class="sys-item"><span>نسخه پالس</span><b>${esc(sys.version || '—')}</b></div>
             <div class="sys-item"><span>زمان فعال بودن</span><b>${duration(sys.uptime_sec || 0)}</b></div>
             <div class="sys-item"><span>حجم پایگاه داده</span><b>${bytes(sys.db_bytes || 0)}</b></div>
             <div class="sys-item"><span>مانیتورها</span><b>${num(sys.monitors || 0)}</b></div>
@@ -3077,8 +3090,7 @@ async function openAgentDetail(id, opts = {}) {
   const metrics = data.metrics || [];
   state.agentHours = opts.hours || 24;
   const online = statusFromAgent(a);
-  const services = Array.isArray(a.services) ? a.services : [];
-  const wg = Array.isArray(a.wireguard) ? a.wireguard : [];
+  const { services, wg } = agentDetails(a);
   const peers = wg.reduce((s, w) => s + (w.peers?.length || 0), 0);
   const body = `<div class="detail-hero">
     <div class="agent-ico agent-ico-pulse" style="width:46px;height:46px">${icon('agent')}</div>
@@ -3106,7 +3118,7 @@ async function openAgentDetail(id, opts = {}) {
     <div class="mini-stat"><span>دریافت</span><b style="font-size:11px" data-agent-detail-rx>${bytes(a.net_rx_bps || 0)}/s</b></div>
     <div class="mini-stat"><span>ارسال</span><b style="font-size:11px" data-agent-detail-tx>${bytes(a.net_tx_bps || 0)}/s</b></div>
     <div class="mini-stat"><span>آخرین گزارش</span><b style="font-size:11px" data-agent-detail-seen>${timeAgo(a.last_seen)}</b></div>
-    <div class="mini-stat"><span>نسخه ایجنت</span><b data-agent-detail-version>${a.version ? 'v' + fa(a.version) : '—'}</b></div>
+    <div class="mini-stat"><span>نسخه ایجنت</span><b data-agent-detail-version>${a.version ? 'v' + esc(fa(a.version)) : '—'}</b></div>
     <div class="mini-stat"><span>تست از این ایجنت</span><b style="font-size:11px" data-agent-detail-xray>${a.can_check ? (a.xray_available ? `Xray ${esc(a.xray_version || '')}` : 'بدون Xray') : online ? 'نیازمند اتصال زنده' : 'آفلاین'}</b></div>
   </div>
   <div class="detail-chart">
@@ -3491,6 +3503,7 @@ async function onDocumentClick(e) {
         break;
       }
       case 'bulk-agent-command': {
+        if (state.bulkBusy) break;
         const bulkAction = actionEl.dataset.bulkAction || '';
         const ids = Array.from(state.selectedAgents || []).map(Number).filter((x) => x > 0);
         if (!ids.length) { toast('ابتدا حداقل یک سرور را انتخاب کنید', 'warn'); break; }
@@ -3502,21 +3515,33 @@ async function onDocumentClick(e) {
           confirmText: conf[1],
           danger: bulkAction === 'xray_update',
         });
-        if (!ok) break;
+        if (!ok || state.bulkBusy) break;
+        state.bulkBusy = true;
+        syncAgentSelectionUI();
         const original = actionEl.innerHTML;
         actionEl.disabled = true;
         actionEl.innerHTML = `<span class="spin"></span> در حال ارسال…`;
         let res = null;
         try {
-          res = await api('/api/agents/bulk-command', { method: 'POST', body: { action: bulkAction, agent_ids: ids }, timeout: bulkAction === 'xray_update' ? 300000 : 90000 });
-        } finally {
-          if (actionEl.isConnected) {
-            actionEl.disabled = false;
-            actionEl.innerHTML = original;
+          const batchSize = bulkAction === 'xray_update' ? 8 : 500;
+          res = { results: [], succeeded: 0, failed: 0, total: ids.length };
+          for (let i = 0; i < ids.length; i += batchSize) {
+            const batch = ids.slice(i, i + batchSize);
+            const part = await api('/api/agents/bulk-command', { method: 'POST', body: { action: bulkAction, agent_ids: batch }, timeout: bulkAction === 'xray_update' ? 300000 : 90000 });
+            res.results.push(...part.results);
+            res.succeeded += part.succeeded;
+            res.failed += part.failed;
+            batch.forEach((aid) => state.selectedAgents.delete(aid));
+            syncAgentSelectionUI();
           }
+        } catch (err) {
+          if (res?.results.length) openBulkAgentResults(bulkAction, { ...res, total: res.results.length });
+          throw err;
+        } finally {
+          state.bulkBusy = false;
+          if (actionEl.isConnected) actionEl.innerHTML = original;
+          syncAgentSelectionUI();
         }
-        state.selectedAgents = new Set();
-        syncAgentSelectionUI();
         if (res) {
           toast(`${num(res.succeeded || 0)} موفق از ${num(res.total || 0)} سرور`, res.failed ? 'warn' : 'success', 'فرمان گروهی');
           openBulkAgentResults(bulkAction, res);
@@ -3621,12 +3646,15 @@ async function onDocumentClick(e) {
         try {
           const res = await api('/api/xray/update', { method: 'POST', body: { version: 'latest' } });
           toast(res.message || 'درخواست به‌روزرسانی Xray ثبت شد', 'info', 'Xray Core');
+          if (state.settingsData) state.settingsData.xray_update = res.update;
+          actionEl.innerHTML = `<span class="spin"></span> ${EN ? 'Updating Xray…' : 'در حال به‌روزرسانی Xray…'}`;
           startXrayUpdatePolling(true);
-        } finally {
+        } catch (err) {
           if (actionEl.isConnected) {
             actionEl.disabled = false;
             actionEl.innerHTML = original;
           }
+          throw err;
         }
         break;
       }
@@ -4161,7 +4189,9 @@ async function onDocumentSubmit(e) {
       const periodLabel = form.querySelector('select[name="period"]')?.selectedOptions?.[0]?.textContent || period;
       const ok = await confirmAction({
         title: 'پاک‌سازی داده‌های ذخیره‌شده',
-        message: `داده‌های قدیمی‌تر از «${periodLabel}» از ${num(categories.length)} دستهٔ انتخاب‌شده برای همیشه حذف شوند؟ این عملیات برگشت‌پذیر نیست.`,
+        message: EN
+          ? `Permanently delete ${period === 'all' ? 'all eligible records' : 'records older than ' + period.replace('d', ' days')} in ${categories.length} selected categories?`
+          : `${period === 'all' ? 'همهٔ رکوردهای قابل حذف' : 'داده‌های قدیمی‌تر از «' + periodLabel + '»'} از ${num(categories.length)} دستهٔ انتخاب‌شده برای همیشه حذف شوند؟`,
         confirmText: 'پاک‌سازی کن',
         danger: true,
       });

@@ -16,7 +16,7 @@ import (
 	"pulse/internal/app"
 )
 
-var version = "1.10.0"
+var version = "1.11.0"
 
 func main() {
 	if handleManagementCLI(os.Args[1:]) {
@@ -102,6 +102,7 @@ func main() {
 		EnvWebhookURL:    os.Getenv("PULSE_WEBHOOK_URL"),
 		EnvPublicBaseURL: os.Getenv("PULSE_PUBLIC_BASE_URL"),
 		EnvXrayBin:       os.Getenv("PULSE_XRAY_BIN"),
+		TrustedProxies:   os.Getenv("PULSE_TRUSTED_PROXIES"),
 	}, logger)
 	if err != nil {
 		logger.Error("startup failed", "error", err)

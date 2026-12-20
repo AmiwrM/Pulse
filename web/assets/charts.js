@@ -1,8 +1,7 @@
 /* Pulse charts — tiny dependency-free canvas charts with hover tooltips. */
-import { getLang } from './i18n.js?v=25';
+import { getLang, latinize as fa } from './i18n.js?v=26';
 
 const isEN = () => getLang() === 'en';
-const fa = (s) => String(s);
 const formatterCache = {};
 function formatter(kind) {
   const locale = (kind === 'time' || kind === 'datetime')
@@ -119,7 +118,7 @@ export function lineChart(canvas, options = {}) {
     const X = (x) => axis.l + ((x - minX) / spanX) * cw;
     const Y = (y) => axis.t + ch - (Math.min(y, yMax) / yMax) * ch;
 
-    ctx.font = '9px IRANSans, Tahoma, sans-serif';
+    ctx.font = '10px Vazirmatn, Tahoma, sans-serif';
     ctx.fillStyle = theme.label;
     ctx.strokeStyle = theme.grid;
     ctx.lineWidth = 1;

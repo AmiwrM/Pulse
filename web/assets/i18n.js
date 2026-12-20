@@ -915,12 +915,19 @@ const EN = {
   'غیرقابل بازگشت': 'Irreversible',
   'رکوردهای قدیمی‌تر از بازهٔ انتخابی را از جدول‌های انتخاب‌شده حذف کنید. تنظیمات، کاربران، مانیتورها، ایجنت‌ها و قوانین حذف نمی‌شوند و رخدادهای در جریان حفظ می‌شوند. پاک‌سازی زمان‌بندی‌شدهٔ سامانه همچنان فعال می‌ماند.': 'Delete records older than the selected period from the chosen tables. Settings, users, monitors, agents and rules are never deleted, and active incidents are preserved. Scheduled cleanup remains active.',
   'حذف داده‌های قدیمی‌تر از': 'Delete data older than',
-  '۱ روز پیش': '1 day ago',
-  '۷ روز پیش': '7 days ago',
-  '۳۰ روز پیش': '30 days ago',
-  '۹۰ روز پیش': '90 days ago',
-  '۱۸۰ روز پیش': '180 days ago',
-  '۱ سال پیش': '1 year ago',
+  'کد راه‌اندازی': 'Setup code',
+  'کد راه‌اندازی معتبر نیست': 'Invalid setup code',
+  'کد را از فایل pulse.db.setup-token کنار دیتابیس سرور بخوانید.': 'Read the code from pulse.db.setup-token next to the server database.',
+  'اتصال بدون HTTPS': 'Connection without HTTPS',
+  'رمز عبور باید حداکثر 72 بایت باشد': 'Password must be at most 72 bytes',
+  'خروج از حساب ناموفق بود': 'Sign out failed',
+  'ایجاد نشست ناموفق بود؛ دوباره وارد شوید': 'Could not create a session. Sign in again.',
+  '1 روز پیش': '1 day ago',
+  '7 روز پیش': '7 days ago',
+  '30 روز پیش': '30 days ago',
+  '90 روز پیش': '90 days ago',
+  '180 روز پیش': '180 days ago',
+  '1 سال پیش': '1 year ago',
   'همهٔ رکوردها': 'All records',
   'فقط رکوردهایی حذف می‌شوند که تاریخ ثبت آن‌ها قدیمی‌تر از این بازه باشد.': 'Only records older than this period are deleted.',
   'حجم فعلی پایگاه داده': 'Current database size',
@@ -932,7 +939,8 @@ const EN = {
   'نمودار منابع سرورها': 'Server metrics history',
   'خلاصهٔ روزانهٔ مانیتورها': 'Monitor daily summaries',
   'رخدادهای بسته‌شده': 'Closed incidents',
-  'این عملیات برگشت‌پذیر نیست. پیش از پاک‌سازی در صورت نیاز از بخش «نسخه پشتیبان» خروجی بگیرید. رخدادهای در جریان (بسته‌نشده) حتی با گزینهٔ «همه» حذف نمی‌شوند.': 'This operation is irreversible. Download a backup first if needed. Active (unclosed) incidents are kept even with "All records".',
+  'حذف دائمی است. خروجی JSON شامل تاریخچهٔ کامل نیست. برای بازیابی همهٔ داده‌ها، پیش از حذف از دیتابیس نسخهٔ پشتیبان بگیرید. رخدادهای باز حفظ می‌شوند.': 'Deletion is permanent. The JSON export omits history. Back up the database first for full recovery. Open incidents are kept.',
+  'برای مسیر سفارشی Xray از PULSE_XRAY_BIN روی سرور استفاده کنید': 'Set PULSE_XRAY_BIN on the server for custom Xray paths.',
   'پاک‌سازی انتخاب‌شده‌ها': 'Purge selected',
   'پاک‌سازی داده‌های ذخیره‌شده': 'Purge stored data',
   'پاک‌سازی داده‌ها': 'Purge data',
@@ -1070,10 +1078,6 @@ const RULES = [
   [/^([0-9۰-۹]+) سرور$/, '$1 servers'],
 ];
 
-function faNum(value) {
-  return String(value).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
-}
-
 function normalize(text) {
   return String(text).replace(/\u200c/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -1081,11 +1085,12 @@ function normalize(text) {
 const EN_NORM = {};
 for (const [key, value] of Object.entries(EN)) EN_NORM[normalize(key)] = value;
 
-function latinize(text) {
-  return String(text).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+export function latinize(text) {
+  return String(text).replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15));
 }
 
 export function translateText(text) {
+  text = latinize(text);
   if (getLang() !== 'en') return text;
   const core = normalize(text);
   if (!PERSIAN_RE.test(core)) return text;
@@ -1097,7 +1102,8 @@ export function translateText(text) {
   return text;
 }
 
-const SKIP_SELECTOR = 'script,style,noscript,textarea,pre,code,[data-no-i18n],.mono,.mc-name,.mc-target,.agent-name,.agent-host,.node-name,.record-name,.target,.log-message,.log-time,.version-line .sep';
+const SKIP_SELECTOR = 'script,style,noscript,textarea,pre,code,.code-block,[contenteditable],[data-no-i18n],.mono,.mc-target,.agent-host,.node-name,.record-name,.target,.log-message,.log-time,.version-line .sep';
+const NAME_SELECTOR = '.mc-name,.agent-name';
 
 function skipNode(node) {
   const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
@@ -1107,13 +1113,14 @@ function skipNode(node) {
 const ATTRS = ['placeholder', 'title', 'aria-label'];
 
 export function translateDOM(root = document.body) {
-  if (getLang() !== 'en' || !root) return;
+  if (!root) return;
+  const pattern = getLang() === 'en' ? PERSIAN_RE : /[\u0660-\u0669\u06f0-\u06f9]/;
   if (root.nodeType === Node.TEXT_NODE) {
-    if (!skipNode(root) && PERSIAN_RE.test(root.nodeValue)) {
+    if (pattern.test(root.nodeValue) && !skipNode(root)) {
       const lead = root.nodeValue.match(/^\s*/)[0];
       const trail = root.nodeValue.match(/\s*$/)[0];
       const core = root.nodeValue.trim();
-      const translated = translateText(core);
+      const translated = root.parentElement.closest(NAME_SELECTOR) ? latinize(core) : translateText(core);
       if (translated !== core) root.nodeValue = lead + translated + trail;
     }
     return;
@@ -1121,19 +1128,20 @@ export function translateDOM(root = document.body) {
   if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_NODE) return;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (!node.nodeValue || !PERSIAN_RE.test(node.nodeValue) || skipNode(node)) return NodeFilter.FILTER_REJECT;
+      if (!node.nodeValue || !pattern.test(node.nodeValue) || skipNode(node)) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const node of nodes) translateDOM(node);
-  const elements = root.querySelectorAll ? root.querySelectorAll('*') : [];
+  const elements = [...root.querySelectorAll('[placeholder],[title],[aria-label]')];
+  if (root.nodeType === Node.ELEMENT_NODE) elements.push(root);
   for (const el of elements) {
     if (el.closest(SKIP_SELECTOR)) continue;
     for (const attr of ATTRS) {
       const value = el.getAttribute(attr);
-      if (!value || !PERSIAN_RE.test(value)) continue;
+      if (!value || !pattern.test(value)) continue;
       const translated = translateText(value);
       if (translated !== value) el.setAttribute(attr, translated);
     }
@@ -1148,33 +1156,24 @@ export function initI18n() {
   document.title = translateText(document.title);
   const toggle = document.getElementById('lang-toggle');
   if (toggle) toggle.textContent = lang === 'en' ? 'FA' : 'EN';
-  if (lang === 'en') {
-    let scheduled = false;
-    // Keep a module-level reference: an observer with no retained reference is
-    // too easy to lose when the whole app is a single long-lived module.
-    domObserver = new MutationObserver((mutations) => {
-      if (scheduled || getLang() !== 'en') return;
-      scheduled = true;
-      setTimeout(() => {
-        scheduled = false;
-        for (const mutation of mutations) {
-          if (mutation.type === 'characterData') translateDOM(mutation.target);
-          else if (mutation.type === 'attributes') {
-            const el = mutation.target;
-            const attr = mutation.attributeName;
-            const value = el.getAttribute(attr);
-            if (value && PERSIAN_RE.test(value)) {
-              const translated = translateText(value);
-              if (translated !== value) el.setAttribute(attr, translated);
-            }
-          } else {
-            for (const node of mutation.addedNodes) translateDOM(node);
-          }
+  domObserver?.disconnect();
+  domObserver = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.type === 'characterData') translateDOM(mutation.target);
+      else if (mutation.type === 'attributes') {
+        const el = mutation.target;
+        const attr = mutation.attributeName;
+        const value = el.getAttribute(attr);
+        if (value && PERSIAN_RE.test(value) && !skipNode(el)) {
+          const translated = translateText(value);
+          if (translated !== value) el.setAttribute(attr, translated);
         }
-      }, 0);
-    });
-    domObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
-  }
+      } else {
+        for (const node of mutation.addedNodes) translateDOM(node);
+      }
+    }
+  });
+  domObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
 }
 
 let domObserver = null;

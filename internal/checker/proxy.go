@@ -311,7 +311,7 @@ func isURLOnly(s string) bool {
 func fetchSubscription(ctx context.Context, raw string, skipTLS bool) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("آدرس سابسکریپشن معتبر نیست")
 	}
 	req.Header.Set("User-Agent", "Pulse/1.6")
 	client := &http.Client{
@@ -321,9 +321,10 @@ func fetchSubscription(ctx context.Context, raw string, skipTLS bool) (string, e
 			TLSClientConfig: tlsConfig(skipTLS, ""),
 		},
 	}
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s", friendlyNetErr(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {

@@ -11,6 +11,7 @@ import (
 
 	"pulse/internal/checker"
 	"pulse/internal/model"
+	"pulse/internal/util"
 )
 
 type monitorInput struct {
@@ -296,8 +297,8 @@ func (a *App) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "ساخت مانیتور ناموفق بود")
 		return
 	}
-	a.db.AddAudit("admin", "monitor.create", m.Name+" ("+m.Target+")")
-	a.logFor("monitor").Info("monitor created", "monitor", m.Name, "type", m.Type, "target", m.Target, "probe_agent_id", m.ProbeAgentID)
+	a.db.AddAudit("admin", "monitor.create", m.Name+" ("+util.PublicTarget(m.Target)+")")
+	a.logFor("monitor").Info("monitor created", "monitor", m.Name, "type", m.Type, "target", util.PublicTarget(m.Target), "probe_agent_id", m.ProbeAgentID)
 	a.hub.broadcast("monitor.created", map[string]any{"id": m.ID})
 	if m.Enabled {
 		a.triggerCheck(m.ID)
@@ -353,7 +354,7 @@ func (a *App) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		a.triggerCheck(id)
 	}
 	a.db.AddAudit("admin", "monitor.update", in.Name)
-	a.logFor("monitor").Info("monitor updated", "monitor", in.Name, "type", in.Type, "target", in.Target, "probe_agent_id", in.ProbeAgentID)
+	a.logFor("monitor").Info("monitor updated", "monitor", in.Name, "type", in.Type, "target", util.PublicTarget(in.Target), "probe_agent_id", in.ProbeAgentID)
 	a.hub.broadcast("monitor.updated", map[string]any{"id": id})
 	fresh, _ := a.db.GetMonitor(id)
 	writeData(w, map[string]any{"monitor": fresh})

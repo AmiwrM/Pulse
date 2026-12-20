@@ -9,6 +9,7 @@ coverage.out
 *.db
 *.db-shm
 *.db-wal
+*.setup-token
 *.log
 
 # Secrets and local tooling

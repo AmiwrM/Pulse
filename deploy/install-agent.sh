@@ -13,7 +13,7 @@
 #     --name vps-1
 #
 # Optional:
-#   --release v1.10.0     Release tag (default: latest)
+#   --release v1.11.0     Release tag (default: latest)
 #   --binary PATH         Use a local pulse-linux-ARCH binary
 #   --binary-url URL      Download the binary from a custom URL
 #   --services xray,wg    systemd services to report
@@ -25,7 +25,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-INSTALLER_VERSION="1.10.0"
+INSTALLER_VERSION="1.11.0"
 REPO_SLUG="${PULSE_REPO:-AmiwrM/Pulse}"
 REPO_URL="https://github.com/${REPO_SLUG}"
 
@@ -45,7 +45,7 @@ XRAY_DOWNLOAD_URL="${XRAY_DOWNLOAD_URL:-}"
 XRAY_OK=0
 XRAY_PATH=""
 XRAY_ASSET=""
-PULSE_XRAY_PATH="${PULSE_XRAY_PATH:-/usr/local/lib/pulse/xray}"
+PULSE_XRAY_PATH="/usr/local/lib/pulse/xray"
 
 log()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
@@ -165,7 +165,11 @@ if [[ -z "$BINARY" ]]; then
         ( cd "$TMP" && printf '%s\n' "$sum_line" | sha256sum -c - >/dev/null ) \
           || die "Agent binary checksum verification failed."
         log "Release checksum verified."
+      else
+        die "Missing release checksum for $RELEASE_ASSET."
       fi
+    else
+      die "Cannot verify the agent binary: SHA256SUMS is unavailable."
     fi
   fi
   BINARY="$download_path"
@@ -182,6 +186,8 @@ ln -sfn /usr/local/bin/pulse /usr/local/bin/pulse-a
 install -d -m 0750 /etc/pulse
 
 install_xray() {
+  [[ "$(readlink -m "$PULSE_XRAY_PATH")" == "$PULSE_XRAY_PATH" && ! -L "$PULSE_XRAY_PATH" ]] \
+    || die "Refusing a redirected Pulse Xray path."
   use_xray() {
     XRAY_PATH="$1"
     if [[ -x "$XRAY_PATH" ]] && "$XRAY_PATH" version >/dev/null 2>&1; then
@@ -256,12 +262,20 @@ install_xray() {
     return 0
   fi
   log "Xray archive SHA256 verified."
-  if ! unzip -q "$TMP/xray.zip" xray -d "$TMP" 2>/dev/null; then
-    unzip -q "$TMP/xray.zip" -d "$TMP" || return 0
+  if ! unzip -q "$TMP/xray.zip" xray -d "$TMP" || [[ ! -f "$TMP/xray" || -L "$TMP/xray" ]]; then
+    warn "Xray archive did not contain a regular xray binary."
+    return 0
   fi
-  [[ -f "$TMP/xray" ]] || { warn "Xray archive did not contain the xray binary."; return 0; }
   install -d -m 0755 /usr/local/lib/pulse
-  install -m 0755 "$TMP/xray" "$PULSE_XRAY_PATH"
+  local staged
+  staged="$(mktemp /usr/local/lib/pulse/.xray-XXXXXXXX)"
+  if ! install -m 0755 "$TMP/xray" "$staged" || ! "$staged" version >/dev/null 2>&1; then
+    rm -f "$staged"
+    warn "Downloaded Xray cannot run. Keeping the existing binary."
+    use_xray "$PULSE_XRAY_PATH" || true
+    return 0
+  fi
+  mv -fT "$staged" "$PULSE_XRAY_PATH"
   if ! use_xray "$PULSE_XRAY_PATH"; then
     warn "The Pulse Xray copy is not runnable on this server."
     XRAY_PATH=""

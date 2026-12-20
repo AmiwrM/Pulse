@@ -37,6 +37,7 @@ type Result struct {
 
 type Engine struct {
 	mu        sync.RWMutex
+	detectMu  sync.Mutex
 	binary    string
 	path      string
 	version   string
@@ -61,6 +62,8 @@ func (e *Engine) Binary() string {
 }
 
 func (e *Engine) SetBinary(binary string) {
+	e.detectMu.Lock()
+	defer e.detectMu.Unlock()
 	binary = strings.TrimSpace(binary)
 	if binary == "" {
 		binary = "xray"
@@ -98,10 +101,17 @@ var versionRE = regexp.MustCompile(`(?i)xray\s+([0-9][^\s]*)`)
 
 // Detect locates the binary and verifies that it can run.
 func (e *Engine) Detect(ctx context.Context) Status {
+	e.detectMu.Lock()
+	defer e.detectMu.Unlock()
 	e.mu.RLock()
 	binary := e.binary
 	e.mu.RUnlock()
 
+	if binary == "xray" {
+		if fi, err := os.Lstat(DefaultManagedBinaryPath); err == nil && fi.Mode().IsRegular() {
+			binary = DefaultManagedBinaryPath
+		}
+	}
 	path, err := exec.LookPath(binary)
 	if err != nil {
 		return e.setStatus(false, "", "", fmt.Sprintf("باینری Xray پیدا نشد (%s): %v", binary, err))
@@ -127,9 +137,7 @@ func (e *Engine) Detect(ctx context.Context) Status {
 func (e *Engine) setStatus(available bool, path, version, errText string) Status {
 	e.mu.Lock()
 	e.available = available
-	if path != "" {
-		e.path = path
-	}
+	e.path = path
 	e.version = version
 	e.errText = errText
 	e.checkedAt = time.Now().Unix()

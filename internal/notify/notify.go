@@ -17,12 +17,13 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 
 	"pulse/internal/model"
+	"pulse/internal/util"
 )
 
 var ErrGone = errors.New("push subscription expired")
 
 func httpClient() *http.Client {
-	return &http.Client{Timeout: 20 * time.Second}
+	return &http.Client{Timeout: 20 * time.Second, CheckRedirect: util.NoRedirect}
 }
 
 // SendTelegram delivers an HTML formatted message. Long messages are split at
@@ -52,12 +53,12 @@ func sendTelegramChunk(ctx context.Context, token, chatID, text string) error {
 	url := "https://api.telegram.org/bot" + token + "/sendMessage"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("توکن تلگرام معتبر نیست")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient().Do(req)
 	if err != nil {
-		return err
+		return util.RequestError(err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
@@ -69,9 +70,9 @@ func sendTelegramChunk(ctx context.Context, token, chatID, text string) error {
 	if resp.StatusCode != http.StatusOK || !tr.OK {
 		desc := tr.Description
 		if desc == "" {
-			desc = strings.TrimSpace(string(data))
+			desc = resp.Status
 		}
-		return fmt.Errorf("تلگرام: %s", desc)
+		return fmt.Errorf("تلگرام: %s", strings.ReplaceAll(desc, token, "[redacted]"))
 	}
 	return nil
 }
@@ -87,7 +88,7 @@ func SendWebhook(ctx context.Context, rawURL, secret string, payload map[string]
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("آدرس وب‌هوک معتبر نیست")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Pulse-Monitor/1.0")
@@ -98,7 +99,7 @@ func SendWebhook(ctx context.Context, rawURL, secret string, payload map[string]
 	}
 	resp, err := httpClient().Do(req)
 	if err != nil {
-		return err
+		return util.RequestError(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8*1024))
@@ -153,6 +154,7 @@ func (p *PushSender) SendPush(ctx context.Context, sub model.PushSub, title, bod
 			P256dh: sub.P256DH,
 		},
 	}, &webpush.Options{
+		HTTPClient:      httpClient(),
 		Subscriber:      subject,
 		VAPIDPublicKey:  p.PublicKey,
 		VAPIDPrivateKey: p.PrivateKey,
@@ -160,7 +162,7 @@ func (p *PushSender) SendPush(ctx context.Context, sub model.PushSub, title, bod
 		Urgency:         webpush.UrgencyHigh,
 	})
 	if err != nil {
-		return err
+		return util.RequestError(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8*1024))

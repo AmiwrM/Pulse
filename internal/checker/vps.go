@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"pulse/internal/model"
+	"pulse/internal/util"
 )
 
 type virtualizorConfig struct {
@@ -165,22 +167,22 @@ func fetchVirtualizor(ctx context.Context, c virtualizorConfig) ([]byte, error) 
 	q.Set("apikey", key+hex.EncodeToString(sum[:]))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("آدرس Virtualizor معتبر نیست")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: util.NoRedirect}
 	if c.SkipTLSVerify {
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("اتصال به Virtualizor ناموفق بود: %v", err)
+		return nil, fmt.Errorf("اتصال به Virtualizor ناموفق بود: %s", friendlyNetErr(err))
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("Virtualizor کد %d برگرداند", resp.StatusCode)
 	}
 	var body json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("پاسخ Virtualizor JSON معتبر نبود (آیا API=json فعال است؟): %v", err)
 	}
 	return body, nil

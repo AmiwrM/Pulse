@@ -32,6 +32,7 @@ import (
 	"pulse/internal/agentproto"
 	"pulse/internal/checker"
 	"pulse/internal/model"
+	"pulse/internal/util"
 	"pulse/internal/xray"
 )
 
@@ -289,6 +290,7 @@ func (r *agentRunner) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(dialCtx, target, &websocket.DialOptions{
+		HTTPClient:      &http.Client{CheckRedirect: util.NoRedirect},
 		HTTPHeader:      headers,
 		CompressionMode: websocket.CompressionDisabled,
 	})
@@ -547,7 +549,7 @@ func (r *agentRunner) runXrayUpdate(requestID, version string, send func(*agentp
 		result.OK = true
 		result.Message = strings.TrimSpace(output)
 	}
-	status := r.refreshXrayStatus(ctx)
+	status := r.refreshXrayStatus(context.Background())
 	result.XrayAvailable = status.Available
 	result.XrayVersion = status.Version
 	if err := send(&agentproto.AgentEvent{Type: agentproto.EventCommandResult, Command: result}); err != nil {
@@ -566,13 +568,14 @@ func (r *agentRunner) refreshXrayStatus(ctx context.Context) xray.Status {
 	detectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	status := r.xray.Detect(detectCtx)
+	// Respect an explicitly pinned system/custom binary across restarts.
+	if status.Available {
+		return status
+	}
 	managed := xray.NewEngine(xray.DefaultManagedBinaryPath)
 	if managedStatus := managed.Detect(detectCtx); managedStatus.Available {
-		current := r.xray.Status()
-		if !current.Available || current.Version != managedStatus.Version {
-			r.xray.SetBinary(xray.DefaultManagedBinaryPath)
-			status = r.xray.Detect(detectCtx)
-		}
+		r.xray.SetBinary(xray.DefaultManagedBinaryPath)
+		status = r.xray.Detect(detectCtx)
 	}
 	return status
 }
@@ -582,6 +585,9 @@ func (r *agentRunner) refreshXrayStatus(ctx context.Context) xray.Status {
 func runRootXrayUpdate(ctx context.Context, version string) (string, error) {
 	if version == "" {
 		version = "latest"
+	}
+	if !xray.ValidRelease(version) {
+		return "", errors.New("invalid Xray release")
 	}
 	exe, err := os.Executable()
 	if err != nil || exe == "" {

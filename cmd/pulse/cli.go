@@ -23,6 +23,7 @@ import (
 
 	"pulse/internal/model"
 	"pulse/internal/store"
+	"pulse/internal/util"
 	"pulse/internal/xray"
 )
 
@@ -390,13 +391,13 @@ Description=Apply a Pulse panel port change requested from the UI
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'f=/var/lib/pulse/port-request; test -f "$f" || exit 0; p=$(head -c 16 "$f" | tr -cd "0-9"); rm -f "$f"; test -n "$p" || exit 0; exec /usr/local/bin/pulse port "$p"'
+ExecStart=:/bin/sh -c 'f=/var/lib/pulse/port-request; test -f "$f" || exit 0; p=$(timeout 3 runuser -u pulse -- head -c 16 "$f" | tr -cd "0-9"); rm -f "$f"; test -n "$p" || exit 0; exec /usr/local/bin/pulse port "$p"'
 `
 	const pathUnit = `[Unit]
 Description=Watch for Pulse panel port change requests
 
 [Path]
-PathChanged=/var/lib/pulse/port-request
+PathExists=/var/lib/pulse/port-request
 Unit=pulse-port.service
 
 [Install]
@@ -423,13 +424,14 @@ Description=Apply a Pulse Xray core update requested from the UI
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'f=/var/lib/pulse/xray-update-request; r=/var/lib/pulse/xray-update-result.json; test -f "$f" || exit 0; v=$(head -c 64 "$f" | tr -cd "A-Za-z0-9._-"); rm -f "$f"; test -n "$v" || v=latest; exec /usr/local/bin/pulse xray update --version "$v" --result-file "$r"'
+TimeoutStartSec=5min
+ExecStart=:/bin/sh -c 'f=/var/lib/pulse/xray-update-request; r=/var/lib/pulse/xray-update-result.json; test -f "$f" || exit 0; v=$(timeout 3 runuser -u pulse -- head -c 64 "$f" | tr -cd "A-Za-z0-9.+-"); rm -f "$f"; test -n "$v" || exit 1; exec /usr/local/bin/pulse xray update --version "$v" --result-file "$r"'
 `
 	const pathUnit = `[Unit]
 Description=Watch for Pulse Xray update requests
 
 [Path]
-PathChanged=/var/lib/pulse/xray-update-request
+PathExists=/var/lib/pulse/xray-update-request
 Unit=pulse-xray.service
 
 [Install]
@@ -487,10 +489,11 @@ func handleXrayCommand(args []string, defaultAgent bool) bool {
 			return
 		}
 		dir := filepath.Dir(resultFile)
-		_ = os.MkdirAll(dir, 0755)
-		tmp := resultFile + ".tmp"
-		if err := os.WriteFile(tmp, raw, 0644); err == nil {
-			_ = os.Rename(tmp, resultFile)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			cliExit(err)
+		}
+		if err := util.WriteAtomic(resultFile, raw, 0644); err != nil {
+			cliExit(err)
 		}
 	}
 	result, err := xray.UpdateXray(ctx, xray.UpdateOptions{
@@ -557,9 +560,11 @@ func handleUninstall(args []string, defaultAgent bool) bool {
 			_ = os.RemoveAll("/usr/local/lib/pulse")
 		}
 	} else {
+		_ = runSystemctl("stop", "pulse-port.path")
 		_ = runSystemctl("disable", "pulse-port.path")
 		_ = os.Remove("/etc/systemd/system/pulse-port.path")
 		_ = os.Remove("/etc/systemd/system/pulse-port.service")
+		_ = runSystemctl("stop", "pulse-xray.path")
 		_ = runSystemctl("disable", "pulse-xray.path")
 		_ = os.Remove("/etc/systemd/system/pulse-xray.path")
 		_ = os.Remove("/etc/systemd/system/pulse-xray.service")

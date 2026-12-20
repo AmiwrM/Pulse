@@ -1,32 +1,12 @@
 /* ==========================================================================
    Pulse — UI stylesheet
-   RTL, dark, glassy, handcrafted. IranSans variable-free static faces.
+   RTL and LTR, with a locally embedded variable font.
    ========================================================================== */
 
 @font-face {
-  font-family: "IRANSans";
-  src: url("/fonts/IRANSansWebFaNum_UltraLight.woff2") format("woff2");
-  font-weight: 200; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "IRANSans";
-  src: url("/fonts/IRANSansWebFaNum_Light.woff2") format("woff2");
-  font-weight: 300; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "IRANSans";
-  src: url("/fonts/IRANSansWebFaNum.woff2") format("woff2");
-  font-weight: 400; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "IRANSans";
-  src: url("/fonts/IRANSansWebFaNum_Medium.woff2") format("woff2");
-  font-weight: 500; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "IRANSans";
-  src: url("/fonts/IRANSansWebFaNum_Bold.woff2") format("woff2");
-  font-weight: 700; font-style: normal; font-display: swap;
+  font-family: "Vazirmatn";
+  src: url("/fonts/Vazirmatn-Variable.woff2") format("woff2");
+  font-weight: 100 900; font-style: normal; font-display: swap;
 }
 
 :root {
@@ -61,7 +41,7 @@
   --radius-sm: 14px;
   --sidebar-w: 268px;
   --sidebar-w-collapsed: 82px;
-  --font: "IRANSans", "Vazirmatn", Tahoma, sans-serif;
+  --font: "Vazirmatn", Tahoma, sans-serif;
   --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -79,7 +80,7 @@ func (a *App) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "نام سرور الزامی است")
 		return
 	}
-	if len([]rune(body.Name)) > 80 {
+	if len([]rune(body.Name)) > 80 || strings.ContainsAny(body.Name, "\r\n\x00") {
 		writeErr(w, 400, "نام سرور طولانی است")
 		return
 	}
@@ -117,14 +118,23 @@ func (a *App) handleRotateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "سرور پیدا نشد")
 		return
 	}
+	a.agentAuthMu.Lock()
 	token, err := a.db.RotateAgentToken(id)
 	if err != nil {
+		a.agentAuthMu.Unlock()
 		writeErr(w, 500, "تولید توکن جدید ناموفق بود")
 		return
 	}
 	// The old live session is now unauthorized; drop it so a stale token cannot
 	// keep running remote checks until the next reconnect.
-	if s := a.links.close(id, "agent token rotated"); s != nil {
+	s := a.links.detach(id)
+	a.presenceMu.Lock()
+	delete(a.restSeen, id)
+	a.linkSeen[id] = true
+	a.presenceMu.Unlock()
+	a.agentAuthMu.Unlock()
+	if s != nil {
+		s.shutdown(errors.New("agent token rotated"))
 		a.onAgentLinkDown(s)
 	}
 	server := a.publicBase(r)
@@ -160,6 +170,10 @@ func (a *App) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "نام سرور الزامی است")
 		return
 	}
+	if len([]rune(body.Name)) > 80 || strings.ContainsAny(body.Name, "\r\n\x00") {
+		writeErr(w, 400, "نام سرور معتبر نیست")
+		return
+	}
 	if err := a.db.UpdateAgentMeta(id, body.Name, strings.TrimSpace(body.Notes)); err != nil {
 		writeErr(w, 500, "ذخیره ناموفق بود")
 		return
@@ -179,12 +193,21 @@ func (a *App) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "سرور پیدا نشد")
 		return
 	}
-	if s := a.links.close(id, "agent deleted"); s != nil {
-		a.onAgentLinkDown(s)
-	}
+	a.agentAuthMu.Lock()
 	if err := a.db.DeleteAgent(id); err != nil {
+		a.agentAuthMu.Unlock()
 		writeErr(w, 500, "حذف سرور ناموفق بود")
 		return
+	}
+	s := a.links.detach(id)
+	a.presenceMu.Lock()
+	delete(a.restSeen, id)
+	delete(a.linkSeen, id)
+	a.presenceMu.Unlock()
+	a.agentAuthMu.Unlock()
+	if s != nil {
+		s.shutdown(errors.New("agent deleted"))
+		a.onAgentLinkDown(s)
 	}
 	a.db.AddAudit("admin", "agent.delete", ag.Name)
 	a.logFor("agent").Info("agent deleted", "agent", ag.Name, "agent_id", id)
@@ -240,6 +263,9 @@ func downloadCommand(url string) string {
 }
 
 func agentUnit(server, token, name string) string {
+	quote := func(s string) string {
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "\r", "", "\n", "", "\x00", "").Replace(s) + `"`
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Pulse server agent
 After=network-online.target
@@ -249,7 +275,7 @@ Wants=network-online.target
 Type=simple
 User=root
 # برای پایش سرویس‌ها، --services "xray,wireguard" را به ExecStart اضافه کنید.
-ExecStart=/usr/local/bin/pulse --agent --server %s --token %s --name %s --interval 1s --wg
+ExecStart=:/usr/local/bin/pulse --agent --server %s --token %s --name %s --interval 1s --wg
 Restart=always
 RestartSec=5
 TimeoutStopSec=20
@@ -260,5 +286,5 @@ ProtectHome=true
 
 [Install]
 WantedBy=multi-user.target
-`, server, token, shellQuote(name))
+`, quote(server), quote(token), quote(name))
 }

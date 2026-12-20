@@ -4,7 +4,7 @@ services:
       context: .
       args:
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
-        VERSION: ${PULSE_VERSION:-1.10.0}
+        VERSION: ${PULSE_VERSION:-1.11.0}
         XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
         XRAY_DOWNLOAD_URL: ${XRAY_DOWNLOAD_URL:-}
     image: pulse-monitor:${PULSE_VERSION:-latest}
@@ -17,6 +17,7 @@ services:
     environment:
       TZ: Asia/Tehran
       PULSE_DB_PATH: /data/pulse.db
+      PULSE_TRUSTED_PROXIES: ${PULSE_TRUSTED_PROXIES:-}
       # Secrets can also be set from the panel. Environment overrides take
       # precedence and are useful for infrastructure-as-code deployments:
       # PULSE_TELEGRAM_TOKEN: ""

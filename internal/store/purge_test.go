@@ -77,7 +77,7 @@ func TestStorageCountsAndPurgeData(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.DB().Exec(`INSERT INTO incidents(monitor_id,started_at,ended_at,cause) VALUES(?,?,?,?),(?,?,?,?),(?,?,?,?)`,
-		m.ID, old, old+60, "old closed", m.ID, old, 0, "still active", m.ID, recent, recent+60, "recent closed"); err != nil {
+		m.ID, old, old+60, "old closed", m.ID, old, 0, "still active", m.ID, old, recent+60, "recently resolved"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.DB().Exec(`INSERT INTO agent_metrics(agent_id,at,cpu,ram,disk) VALUES(?,?,?,?,?),(?,?,?,?,?)`,

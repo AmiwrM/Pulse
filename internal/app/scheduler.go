@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -147,7 +148,7 @@ func (a *App) checkOne(ctx context.Context, m model.Monitor) {
 		return
 	}
 	if openIncident {
-		a.logFor("monitor").Warn("monitor down", "monitor", m.Name, "target", m.Target, "error", res.Error, "latency_ms", res.LatencyMS)
+		a.logFor("monitor").Warn("monitor down", "monitor", m.Name, "monitor_id", m.ID, "error", res.Error, "latency_ms", res.LatencyMS)
 		if m.Type == "proxy" {
 			a.logFor("xray").Warn("proxy check failed", "monitor", m.Name)
 		}
@@ -289,7 +290,7 @@ func (a *App) tickAgents() {
 		return
 	}
 	for _, ag := range agents {
-		if !a.db.ClaimAgentOffline(ag.ID) {
+		if !a.db.ClaimAgentOffline(ag.ID, ag.LastSeen) {
 			continue
 		}
 		copyAgent := ag
@@ -313,11 +314,6 @@ func (a *App) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "توکن ایجنت ارسال نشده است")
 		return
 	}
-	ag, err := a.db.GetAgentByToken(token)
-	if err != nil || ag == nil {
-		writeErr(w, http.StatusUnauthorized, "توکن ایجنت معتبر نیست")
-		return
-	}
 	var report model.AgentReport
 	if err := decodeJSON(r, &report); err != nil {
 		writeErr(w, 400, err.Error())
@@ -326,7 +322,20 @@ func (a *App) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(report.IP) == "" {
 		report.IP = clientIP(r)
 	}
-	if err := a.applyAgentReport(ag.ID, report, "REST"); err != nil {
+	a.agentAuthMu.RLock()
+	ag, err := a.db.GetAgentByToken(token)
+	if err != nil || ag == nil {
+		a.agentAuthMu.RUnlock()
+		writeErr(w, http.StatusUnauthorized, "توکن ایجنت معتبر نیست")
+		return
+	}
+	err = a.applyAgentReport(ag.ID, report, "REST")
+	a.agentAuthMu.RUnlock()
+	if errors.Is(err, errInvalidReport) {
+		writeErr(w, 400, "گزارش ایجنت معتبر نیست")
+		return
+	}
+	if err != nil {
 		a.logger.Error("agent report", "agent", ag.ID, "error", err)
 		writeErr(w, 500, "ذخیره گزارش ناموفق بود")
 		return
@@ -334,8 +343,6 @@ func (a *App) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 	writeData(w, map[string]any{"ok": true, "server_time": nowUnix()})
 }
 
-// applyAgentReport is shared by the REST endpoint and the persistent link so
-// both transports produce identical database state, SSE updates and rules.
 func isPublicReportIP(value string) bool {
 	ip := net.ParseIP(strings.Trim(strings.TrimSpace(value), "[]"))
 	if ip == nil {
@@ -344,7 +351,54 @@ func isPublicReportIP(value string) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
 }
 
+var errInvalidReport = errors.New("invalid agent telemetry")
+
+func validReport(r model.AgentReport) bool {
+	if len(r.Hostname) > 512 || len(r.OS) > 512 || len(r.Arch) > 64 || len(r.Version) > 128 ||
+		r.UptimeSec < 0 || r.RAMTotal > math.MaxInt64 || r.DiskTotal > math.MaxInt64 ||
+		r.NetRx < 0 || r.NetTx < 0 || r.Load1 < 0 {
+		return false
+	}
+	for _, n := range []float64{r.CPUPct, r.RAMPct, r.DiskPct} {
+		if !(n >= 0 && n <= 100) {
+			return false
+		}
+	}
+	if len(r.Services)+len(r.WireGuard) > 2<<20 {
+		return false
+	}
+	// Reject null array entries and non-array peer lists before persisting
+	// data that all browsers will render on the server cards.
+	var services []*struct{}
+	var wg []*struct {
+		Peers []*struct{} `json:"peers"`
+	}
+	if len(r.Services) > 0 && json.Unmarshal(r.Services, &services) != nil ||
+		len(r.WireGuard) > 0 && json.Unmarshal(r.WireGuard, &wg) != nil {
+		return false
+	}
+	for _, s := range services {
+		if s == nil {
+			return false
+		}
+	}
+	for _, iface := range wg {
+		if iface == nil {
+			return false
+		}
+		for _, peer := range iface.Peers {
+			if peer == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (a *App) applyAgentReport(agentID int64, report model.AgentReport, transport string) error {
+	if !validReport(report) {
+		return errInvalidReport
+	}
 	ag, err := a.db.GetAgent(agentID)
 	if err != nil {
 		return err

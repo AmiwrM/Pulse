@@ -242,6 +242,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	created_at INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 `
 
 func (s *Store) migrate() error {

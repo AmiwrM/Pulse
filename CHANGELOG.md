@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.11.0
+
+- Embed the standard Vazirmatn variable font, use Latin digits in both
+  languages and correct English byte units and relative times.
+- Protect first-run setup with a local one-time code. The installer reads
+  it automatically. Existing administrators must sign in again on upgrade.
+- Revoke sessions on logout and password change. Trust forwarded headers
+  only from loopback or `PULSE_TRUSTED_PROXIES`.
+- Exclude private monitor options and credential-bearing URLs from exports,
+  outbound events and request errors. Use final URLs for authenticated
+  endpoints. Custom Xray executables require `PULSE_XRAY_BIN`.
+- Require verification of official release downloads, harden update file
+  handling, and update Go dependencies.
+- Fix bulk Xray update timing, stale command results, duplicate alerts,
+  Telegram titles, resource alert status and form draft restoration.
+
 ## 1.10.0
 
 - Server cards now keep a stable creation order; online/offline updates never

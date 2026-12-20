@@ -44,7 +44,28 @@ func triggerSeverity(trigger string) string {
 	return "info"
 }
 
+// Keep monitor credentials, request headers, subscription links, private
+// agent notes and peer details out of notification channels.
+func publicEvent(ev notifyEvent) notifyEvent {
+	if m := ev.Monitor; m != nil {
+		ev.Monitor = &model.Monitor{
+			ID: m.ID, Name: m.Name, Type: m.Type, Target: util.PublicTarget(m.Target),
+			Group: m.Group, Status: m.Status, LastError: m.LastError, LastCheckedAt: m.LastCheckedAt,
+			LastLatencyMS: m.LastLatencyMS, LastStatusCode: m.LastStatusCode, SSLExpiresAt: m.SSLExpiresAt,
+			DownSince: m.DownSince, ProbeAgentID: m.ProbeAgentID,
+		}
+	}
+	if ag := ev.Agent; ag != nil {
+		ev.Agent = &model.Agent{
+			ID: ag.ID, Name: ag.Name, Hostname: ag.Hostname, LastSeen: ag.LastSeen,
+			CPUPct: ag.CPUPct, RAMPct: ag.RAMPct, DiskPct: ag.DiskPct,
+		}
+	}
+	return ev
+}
+
 func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
+	ev = publicEvent(ev)
 	if ev.Trigger == "" {
 		return false
 	}
@@ -88,21 +109,23 @@ func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
 			continue
 		}
 		entityKey := ruleEntityKey(rule, ev)
-		if !ev.Force && rule.CooldownSec > 0 {
-			a.notifyMu.Lock()
-			last := a.notifyLast[entityKey]
-			a.notifyMu.Unlock()
-			if time.Since(last) < time.Duration(rule.CooldownSec)*time.Second {
-				continue
-			}
-		}
-
-		base := a.buildMessage(ev, conf)
-		severity := triggerSeverity(ev.Trigger)
 		channels := a.expandChannels(rule.Channels, conf, len(loadPush()) > 0)
 		if len(channels) == 0 {
 			continue
 		}
+		// Agent reports can arrive every second while delivery is in flight.
+		// Reserve the cooldown before making network requests.
+		a.notifyMu.Lock()
+		start := time.Now()
+		if !ev.Force && rule.CooldownSec > 0 && start.Before(a.notifyUntil[entityKey]) {
+			a.notifyMu.Unlock()
+			continue
+		}
+		until := start.Add(time.Duration(rule.CooldownSec) * time.Second)
+		a.notifyUntil[entityKey] = until
+		a.notifyMu.Unlock()
+		base := a.buildMessage(ev, conf)
+		severity := triggerSeverity(ev.Trigger)
 		processedAny = true
 		sentThisRule := false
 
@@ -169,16 +192,20 @@ func (a *App) dispatchEvent(ctx context.Context, ev notifyEvent) bool {
 				sentThisRule = true
 			}
 		}
-		_ = a.db.MarkRuleFired(rule.ID, now)
-		a.notifyMu.Lock()
-		a.notifyLast[entityKey] = time.Unix(now, 0)
-		a.notifyMu.Unlock()
 		if sentThisRule {
+			_ = a.db.MarkRuleFired(rule.ID, now)
 			sentAny = true
+		} else if retry := time.Now().Add(30 * time.Second); retry.Before(until) {
+			// A failed delivery should not suppress the next report for hours.
+			a.notifyMu.Lock()
+			if a.notifyUntil[entityKey] == until {
+				a.notifyUntil[entityKey] = retry
+			}
+			a.notifyMu.Unlock()
 		}
 	}
 	if processedAny {
-		if ev.Monitor != nil {
+		if sentAny && ev.Monitor != nil {
 			_ = a.db.UpdateMonitorNotified(ev.Monitor.ID, now)
 		}
 		a.hub.broadcast("notification.sent", map[string]any{"event": ev.Trigger, "sent": sentAny})
@@ -473,15 +500,32 @@ func renderNotifyMessage(conf *config.Settings, ev notifyEvent, channel string, 
 		return base
 	}
 	values := notifyPlaceholders(conf, ev, channel, base)
+	if strings.Contains(titleTpl, "{emoji}") || strings.Contains(bodyTpl, "{emoji}") {
+		values["{title}"] = strings.TrimPrefix(base.Title, values["{emoji}"]+" ")
+	}
+	titleTpl, bodyTpl = util.FaDigits(titleTpl), util.FaDigits(bodyTpl)
 	pairs := make([]string, 0, len(values)*2)
 	pairsHTML := make([]string, 0, len(values)*2)
 	for k, v := range values {
+		if k != "{link}" && k != "{target}" {
+			v = util.FaDigits(v)
+		}
 		pairs = append(pairs, k, v)
 		pairsHTML = append(pairsHTML, k, html.EscapeString(v))
 	}
 	result := base
 	if strings.TrimSpace(titleTpl) != "" {
 		result.Title = strings.NewReplacer(pairs...).Replace(titleTpl)
+	}
+	if channel == "telegram" && titleTpl != "" && titleTpl != config.DefaultNotifyTitleTemplate() {
+		// Insert only the template here. Substituted values must be escaped
+		// exactly once and must never be evaluated as another template.
+		if strings.Contains(bodyTpl, "{title}") {
+			bodyTpl = strings.ReplaceAll(bodyTpl, "{emoji} <b>{title}</b>", "<b>{title}</b>")
+			bodyTpl = strings.ReplaceAll(bodyTpl, "{title}", titleTpl)
+		} else {
+			bodyTpl = titleTpl + "\n\n" + bodyTpl
+		}
 	}
 	if strings.TrimSpace(bodyTpl) != "" {
 		htmlBody := strings.NewReplacer(pairsHTML...).Replace(bodyTpl)
@@ -511,7 +555,12 @@ func notifyPlaceholders(conf *config.Settings, ev notifyEvent, channel string, b
 	if ev.Agent != nil {
 		ag := ev.Agent
 		name, hostname = ag.Name, ag.Hostname
-		if lang == "en" {
+		if ev.Trigger != "agent_offline" {
+			status = "آنلاین"
+			if lang == "en" {
+				status = "Online"
+			}
+		} else if lang == "en" {
 			status = "Offline"
 			reason = "Last report: " + util.FormatDateTime(ag.LastSeen, loc)
 		} else {

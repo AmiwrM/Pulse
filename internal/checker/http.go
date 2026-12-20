@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pulse/internal/model"
+	"pulse/internal/util"
 )
 
 type httpConfig struct {
@@ -43,7 +44,7 @@ func (m *Manager) checkHTTP(ctx context.Context, mon model.Monitor) Result {
 	}
 	req, err := http.NewRequestWithContext(ctx, method, mon.Target, body)
 	if err != nil {
-		return Result{Error: "ساخت درخواست ناموفق: " + err.Error()}
+		return Result{Error: "ساخت درخواست ناموفق: " + friendlyNetErr(err)}
 	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", m.UserAgent)
@@ -70,6 +71,22 @@ func (m *Manager) checkHTTP(ctx context.Context, mon model.Monitor) Result {
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 
 	client := m.httpClient(c.FollowRedirects, c.SkipTLSVerify)
+	defer client.CloseIdleConnections()
+	if c.FollowRedirects {
+		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if next.URL.Scheme != req.URL.Scheme || !strings.EqualFold(next.URL.Host, req.URL.Host) {
+				if next.Body != nil || next.URL.User != nil {
+					return http.ErrUseLastResponse
+				}
+				next.Header = make(http.Header)
+				next.Host = ""
+			}
+			return nil
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return Result{Error: friendlyNetErr(err)}
@@ -77,7 +94,7 @@ func (m *Manager) checkHTTP(ctx context.Context, mon model.Monitor) Result {
 	defer resp.Body.Close()
 
 	meta := map[string]any{
-		"final_url": resp.Request.URL.String(),
+		"final_url": util.PublicTarget(resp.Request.URL.String()),
 	}
 	if remote != "" {
 		meta["remote_addr"] = remote
@@ -190,7 +207,7 @@ func friendlyNetErr(err error) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
+	msg := util.RequestError(err).Error()
 	switch {
 	case strings.Contains(msg, "context deadline exceeded"):
 		return "اتمام مهلت بررسی (timeout)"

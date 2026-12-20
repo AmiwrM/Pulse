@@ -16,10 +16,11 @@ import (
 
 	"pulse/internal/agentproto"
 	"pulse/internal/model"
+	"pulse/internal/util"
 )
 
 const (
-	Version         = "1.10.0"
+	Version         = "1.11.0"
 	ProtocolVersion = agentproto.ProtocolVersion
 )
 
@@ -114,7 +115,7 @@ func newRESTClient(server, token, version string, logger *slog.Logger) *restClie
 		base:    strings.TrimRight(strings.TrimSpace(server), "/"),
 		token:   token,
 		version: version,
-		http:    &http.Client{Timeout: 25 * time.Second, Transport: transport},
+		http:    &http.Client{Timeout: 25 * time.Second, Transport: transport, CheckRedirect: util.NoRedirect},
 		logger:  logger,
 	}
 }

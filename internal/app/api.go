@@ -31,9 +31,12 @@ func decodeJSON(r *http.Request, v any) error {
 	if r.Body == nil {
 		return fmt.Errorf("بدنه درخواست خالی است")
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 2<<20))
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("داده‌های ارسالی معتبر نیست: %v", err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return errors.New("بدنه درخواست باید فقط یک مقدار JSON داشته باشد")
 	}
 	return nil
 }

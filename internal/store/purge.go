@@ -151,7 +151,7 @@ func (s *Store) PurgeData(req PurgeRequest) (PurgeResult, error) {
 			if all {
 				query = `DELETE FROM incidents WHERE ended_at > 0`
 			} else {
-				query = `DELETE FROM incidents WHERE started_at < ? AND ended_at > 0`
+				query = `DELETE FROM incidents WHERE ended_at < ? AND ended_at > 0`
 				args = []any{cutoff}
 			}
 		default:

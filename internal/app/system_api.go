@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"pulse/internal/util"
 )
 
 const (
@@ -43,7 +45,7 @@ func (a *App) handleChangePanelPort(w http.ResponseWriter, r *http.Request) {
 		))
 		return
 	}
-	if err := os.WriteFile(panelPortRequestTmp, []byte(strconv.Itoa(body.Port)), 0640); err != nil {
+	if err := util.WriteAtomic(panelPortRequestTmp, []byte(strconv.Itoa(body.Port)), 0640); err != nil {
 		writeErr(w, 400, "نوشتن درخواست تغییر پورت ناموفق بود: "+err.Error())
 		return
 	}

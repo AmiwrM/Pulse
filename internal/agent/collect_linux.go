@@ -62,10 +62,10 @@ func (c *collector) cpuPercent() float64 {
 		}
 	}
 	pct := 0.0
-	if c.cpuTotal > 0 && total > c.cpuTotal {
+	if c.cpuTotal > 0 && total > c.cpuTotal && idle >= c.cpuIdle {
 		dt := float64(total - c.cpuTotal)
 		di := float64(idle - c.cpuIdle)
-		if dt > 0 {
+		if di <= dt {
 			pct = (dt - di) / dt * 100
 		}
 	}
@@ -92,7 +92,7 @@ func memoryUsage() (float64, uint64) {
 			avail = v * 1024
 		}
 	}
-	if total == 0 {
+	if total == 0 || avail > total {
 		return 0, 0
 	}
 	return round2(float64(total-avail) / float64(total) * 100), total
@@ -105,7 +105,7 @@ func diskUsage(path string) (float64, uint64) {
 	}
 	total := st.Blocks * uint64(st.Bsize)
 	avail := st.Bavail * uint64(st.Bsize)
-	if total == 0 {
+	if total == 0 || avail > total {
 		return 0, 0
 	}
 	return round2(float64(total-avail) / float64(total) * 100), total

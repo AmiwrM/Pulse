@@ -2,14 +2,21 @@ package util
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
-// FaDigits is kept for compatibility with older formatting call sites. Pulse
-// now uses Latin digits everywhere, including the Persian UI, so this is a
-// no-op.
+// FaDigits normalizes Persian and Arabic-Indic digits in display text.
 func FaDigits(s string) string {
-	return s
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= '\u06f0' && r <= '\u06f9':
+			return '0' + r - '\u06f0'
+		case r >= '\u0660' && r <= '\u0669':
+			return '0' + r - '\u0660'
+		}
+		return r
+	}, s)
 }
 
 // JalaliDate converts a Gregorian date to the Jalali calendar.

@@ -6,22 +6,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
+	"pulse/internal/util"
 	"pulse/internal/xray"
 )
 
 const (
 	panelXrayRequestPath = "/var/lib/pulse/xray-update-request"
-	panelXrayRequestTmp  = "/var/lib/pulse/xray-update-request.tmp"
 	panelXrayResultPath  = "/var/lib/pulse/xray-update-result.json"
 	panelXrayHelperPath  = "/etc/systemd/system/pulse-xray.path"
 )
-
-var xrayReleaseVersionRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 type xrayUpdateState struct {
 	Updating  bool               `json:"updating"`
@@ -98,7 +95,7 @@ func (a *App) handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
 	if version == "" {
 		version = "latest"
 	}
-	if version != "latest" && !xrayReleaseVersionRE.MatchString(version) {
+	if !xray.ValidRelease(version) {
 		writeErr(w, http.StatusBadRequest, "نسخهٔ Xray معتبر نیست")
 		return
 	}
@@ -122,15 +119,9 @@ func (a *App) handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
 
 	if helper {
 		_ = os.Remove(panelXrayResultPath)
-		if err := os.WriteFile(panelXrayRequestTmp, []byte(version), 0o640); err != nil {
+		if err := util.WriteAtomic(panelXrayRequestPath, []byte(version), 0o640); err != nil {
 			a.finishXrayUpdate(xray.UpdateResult{OK: false, At: nowUnix(), Error: "نوشتن درخواست به‌روزرسانی Xray ناموفق بود: " + err.Error()})
 			writeErr(w, http.StatusInternalServerError, "نوشتن درخواست به‌روزرسانی Xray ناموفق بود: "+err.Error())
-			return
-		}
-		if err := os.Rename(panelXrayRequestTmp, panelXrayRequestPath); err != nil {
-			_ = os.Remove(panelXrayRequestTmp)
-			a.finishXrayUpdate(xray.UpdateResult{OK: false, At: nowUnix(), Error: "ثبت درخواست به‌روزرسانی Xray ناموفق بود: " + err.Error()})
-			writeErr(w, http.StatusInternalServerError, "ثبت درخواست به‌روزرسانی Xray ناموفق بود: "+err.Error())
 			return
 		}
 		a.auditXrayUpdateRequest(version, "helper")
@@ -193,11 +184,6 @@ func (a *App) finishXrayUpdate(res xray.UpdateResult) {
 	if res.At == 0 {
 		res.At = nowUnix()
 	}
-	a.xrayUpdateMu.Lock()
-	a.xrayUpdate.Updating = false
-	a.xrayUpdate.Last = &res
-	a.xrayUpdateMu.Unlock()
-
 	if res.OK {
 		managedPath := xray.ManagedTargetPath()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -220,6 +206,10 @@ func (a *App) finishXrayUpdate(res xray.UpdateResult) {
 		a.logFor("xray").Warn("xray update failed", "error", res.Error)
 		a.db.AddAudit("admin", "xray.update.failed", res.Error)
 	}
+	a.xrayUpdateMu.Lock()
+	a.xrayUpdate.Updating = false
+	a.xrayUpdate.Last = &res
+	a.xrayUpdateMu.Unlock()
 	a.hub.broadcast("xray.update", map[string]any{"update": a.xrayUpdateView()})
 }
 

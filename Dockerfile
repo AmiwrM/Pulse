@@ -2,8 +2,8 @@
 FROM golang:1.26-alpine AS build
 
 ARG GOPROXY=https://proxy.golang.org,direct
-ARG VERSION=1.10.0
-ENV CGO_ENABLED=0 GOPROXY=${GOPROXY} GOSUMDB=off
+ARG VERSION=1.11.0
+ENV CGO_ENABLED=0 GOPROXY=${GOPROXY}
 
 WORKDIR /src
 COPY go.mod go.sum ./

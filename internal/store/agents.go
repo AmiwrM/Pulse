@@ -225,8 +225,8 @@ func (s *Store) OfflineAgents(cutoff int64) ([]model.Agent, error) {
 
 // ClaimAgentOffline marks an offline agent as notified. It returns true only for
 // the first caller, making notifications idempotent across restarts.
-func (s *Store) ClaimAgentOffline(id int64) bool {
-	res, err := s.db.Exec(`UPDATE agents SET offline_notified=1 WHERE id=? AND offline_notified=0`, id)
+func (s *Store) ClaimAgentOffline(id, lastSeen int64) bool {
+	res, err := s.db.Exec(`UPDATE agents SET offline_notified=1 WHERE id=? AND last_seen=? AND offline_notified=0`, id, lastSeen)
 	if err != nil {
 		return false
 	}
@@ -280,9 +280,20 @@ func (s *Store) CountUsers() (int, error) {
 	return n, err
 }
 
+var ErrAlreadySetup = errors.New("admin already exists")
+
 func (s *Store) CreateUser(username, hash string) error {
-	_, err := s.db.Exec(`INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)`, username, hash, time.Now().Unix())
-	return err
+	res, err := s.db.Exec(`INSERT INTO users(username,password_hash,created_at)
+		SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM users)`, username, hash, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrAlreadySetup
+	}
+	return nil
 }
 
 func (s *Store) GetUser(username string) (*model.User, error) {
@@ -298,7 +309,50 @@ func (s *Store) GetUser(username string) (*model.User, error) {
 	return &u, nil
 }
 
-func (s *Store) UpdatePassword(username, hash string) error {
-	_, err := s.db.Exec(`UPDATE users SET password_hash=? WHERE username=?`, hash, username)
+func (s *Store) UpdatePassword(username, previousHash, hash string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET password_hash=? WHERE username=? AND password_hash=?`, hash, username, previousHash)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("user credentials have changed")
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)`, username); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) CreateSession(tokenHash []byte, username, passwordHash string, expires int64) error {
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at<=?`, nowUnix()); err != nil {
+		return err
+	}
+	// A login which started before a password change must not reauthorize
+	// the old credentials after the change has committed.
+	res, err := s.db.Exec(`INSERT INTO sessions(token_hash,user_id,created_at,expires_at)
+		SELECT ?,id,?,? FROM users WHERE username=? AND password_hash=?`, hex.EncodeToString(tokenHash), nowUnix(), expires, username, passwordHash)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("session could not be created")
+	}
+	return nil
+}
+
+func (s *Store) SessionUser(tokenHash []byte) (string, bool) {
+	var user string
+	err := s.db.QueryRow(`SELECT u.username FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.token_hash=? AND s.expires_at>?`, hex.EncodeToString(tokenHash), nowUnix()).Scan(&user)
+	return user, err == nil
+}
+
+func (s *Store) DeleteSession(tokenHash []byte) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE token_hash=?`, hex.EncodeToString(tokenHash))
 	return err
 }

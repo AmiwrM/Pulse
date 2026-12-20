@@ -1,17 +1,14 @@
 /* Pulse PWA service worker */
-const VERSION = 'pulse-v1.10.0';
+const VERSION = 'pulse-v1.11.0-26';
 const SHELL = [
   '/',
   '/index.html',
-  '/assets/app.css?v=25',
-  '/assets/app.js?v=25',
-  '/assets/charts.js?v=25',
-  '/assets/i18n.js?v=25',
-  '/assets/lang-boot.js?v=25',
-  '/fonts/IRANSansWebFaNum.woff2',
-  '/fonts/IRANSansWebFaNum_Bold.woff2',
-  '/fonts/IRANSansWebFaNum_Medium.woff2',
-  '/fonts/IRANSansWebFaNum_Light.woff2',
+  '/assets/app.css?v=26',
+  '/assets/app.js?v=26',
+  '/assets/charts.js?v=26',
+  '/assets/i18n.js?v=26',
+  '/assets/lang-boot.js?v=26',
+  '/fonts/Vazirmatn-Variable.woff2',
   '/icons/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -32,7 +29,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('pulse-v') && k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim())
   );
 });
 
@@ -41,12 +38,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (!SHELL.includes(url.pathname + url.search)) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request).then((res) => {
-        if (res && res.ok) {
+        if (res && res.ok && res.headers.get('Content-Type')?.startsWith('text/html')) {
           const copy = res.clone();
           event.waitUntil(caches.open(VERSION).then((cache) => cache.put('/index.html', copy)).catch(() => undefined));
         }
@@ -101,7 +98,8 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const target = (event.notification.data && event.notification.data.url) || '/#/dashboard';
-  const absolute = new URL(target, self.location.origin).href;
+  const destination = new URL(target, self.location.origin);
+  const absolute = destination.origin === self.location.origin ? destination.href : self.location.origin + '/#/dashboard';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {

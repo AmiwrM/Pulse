@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"pulse/internal/config"
+	"pulse/internal/util"
+	"pulse/internal/xray"
 )
 
 func (a *App) settingsView() map[string]any {
@@ -55,6 +57,8 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
 	current := a.config()
 	next := *current
 
@@ -141,6 +145,10 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := rawString(body, "xray_binary"); ok {
 		next.XrayBinary = strings.TrimSpace(v)
+		if !allowedPanelBinary(next.XrayBinary, a.cfg.EnvXrayBin) {
+			writeErr(w, 400, "برای مسیر سفارشی Xray از PULSE_XRAY_BIN روی سرور استفاده کنید")
+			return
+		}
 	}
 	if v, ok := rawString(body, "xray_test_url"); ok {
 		next.XrayTestURL = strings.TrimSpace(v)
@@ -180,6 +188,15 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	writeData(w, a.settingsView())
 }
 
+// Only a server operator may opt into executing an arbitrary binary path.
+func allowedPanelBinary(path, override string) bool {
+	switch path {
+	case "", "xray", xray.DefaultManagedBinaryPath, "/usr/local/bin/xray", "/usr/bin/xray":
+		return true
+	}
+	return path == strings.TrimSpace(override)
+}
+
 func validateSettings(s *config.Settings) error {
 	if _, err := time.LoadLocation(s.Timezone); err != nil {
 		return fmt.Errorf("منطقه زمانی نامعتبر است")
@@ -193,7 +210,7 @@ func validateSettings(s *config.Settings) error {
 	}
 	if s.PublicBaseURL != "" {
 		u, err := url.Parse(s.PublicBaseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf("آدرس عمومی سامانه معتبر نیست")
 		}
 	}
@@ -201,6 +218,12 @@ func validateSettings(s *config.Settings) error {
 		u, err := url.Parse(s.WebhookURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("آدرس وب‌هوک معتبر نیست")
+		}
+	}
+	if s.AgentDownloadURL != "" {
+		u, err := url.Parse(s.AgentDownloadURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			return fmt.Errorf("آدرس دانلود ایجنت معتبر نیست")
 		}
 	}
 	if s.DNSResolver != "" {
@@ -353,22 +376,50 @@ func (a *App) publicBase(r *http.Request) string {
 		scheme = "https"
 	}
 	host := r.Host
-	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" {
+	if fh := r.Header.Get("X-Forwarded-Host"); trustedProxy(r) && fh != "" {
 		host = strings.TrimSpace(strings.Split(fh, ",")[0])
 	}
 	return scheme + "://" + host
 }
 
 func (a *App) handleBackup(w http.ResponseWriter, r *http.Request) {
-	monitors, _ := a.db.ListMonitors()
-	rules, _ := a.db.ListRules()
-	agents, _ := a.db.ListAgents()
-	incidents, _ := a.db.ListIncidents(500, false)
+	monitors, monErr := a.db.ListMonitors()
+	rules, ruleErr := a.db.ListRules()
+	agents, agentErr := a.db.ListAgents()
+	incidents, incidentErr := a.db.ListIncidents(500, false)
+	if monErr != nil || ruleErr != nil || agentErr != nil || incidentErr != nil {
+		writeErr(w, 500, "تهیهٔ خروجی ناموفق بود")
+		return
+	}
+	settings := *a.config()
+	settings.WebhookURL, settings.AgentDownloadURL, settings.XrayTestURL = "", "", ""
+	for i := range monitors {
+		m := &monitors[i]
+		m.Target = util.PublicTarget(m.Target)
+		m.LastError, m.ActiveIncident = "", nil
+		// Config may contain arbitrary headers, credentials and proxy URIs.
+		// Export only known non-secret options.
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal(m.Config, &raw)
+		options := map[string]json.RawMessage{}
+		for _, key := range []string{"method", "expected_status", "follow_redirects", "skip_tls_verify", "slow_ms", "min_healthy", "real_test", "max_real_nodes", "vps_id", "threshold_mode", "warn_percent", "critical_percent", "warn_remaining_gb", "critical_remaining_gb", "record_type", "port"} {
+			if v, ok := raw[key]; ok {
+				options[key] = v
+			}
+		}
+		m.Config, _ = json.Marshal(options)
+	}
+	for i := range agents {
+		agents[i].Notes, agents[i].WireGuard, agents[i].Services = "", nil, nil
+	}
+	for i := range incidents {
+		incidents[i].Cause = ""
+	}
 	payload := map[string]any{
 		"app":         "pulse",
 		"version":     a.cfg.Version,
 		"exported_at": nowUnix(),
-		"settings":    a.config(),
+		"settings":    settings,
 		"monitors":    monitors,
 		"rules":       rules,
 		"agents":      agents,

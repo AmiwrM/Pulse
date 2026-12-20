@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -25,6 +28,7 @@ import (
 	"pulse/internal/config"
 	"pulse/internal/notify"
 	"pulse/internal/store"
+	"pulse/internal/util"
 	"pulse/internal/xray"
 	"pulse/web"
 )
@@ -39,6 +43,7 @@ type Config struct {
 	EnvWebhookURL    string
 	EnvPublicBaseURL string
 	EnvXrayBin       string
+	TrustedProxies   string
 }
 
 type App struct {
@@ -53,8 +58,11 @@ type App struct {
 	logs   *logSink
 	grpc   *grpc.Server
 
-	confMu sync.RWMutex
-	conf   *config.Settings
+	confMu     sync.RWMutex
+	conf       *config.Settings
+	settingsMu sync.Mutex
+	setupToken string
+	proxies    proxyList
 
 	start time.Time
 
@@ -62,12 +70,13 @@ type App struct {
 	running map[int64]bool
 	slots   chan struct{}
 
-	notifyMu   sync.Mutex
-	notifyLast map[string]time.Time
+	notifyMu    sync.Mutex
+	notifyUntil map[string]time.Time
 
-	presenceMu sync.Mutex
-	linkSeen   map[int64]bool
-	restSeen   map[int64]int64
+	agentAuthMu sync.RWMutex
+	presenceMu  sync.Mutex
+	linkSeen    map[int64]bool
+	restSeen    map[int64]int64
 
 	xrayUpdateMu sync.Mutex
 	xrayUpdate   xrayUpdateState
@@ -81,6 +90,25 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	proxies, err := parseProxies(cfg.TrustedProxies)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	users, err := db.CountUsers()
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	var setupToken string
+	if users == 0 {
+		setupToken = rand.Text()
+		if err := util.WriteAtomic(cfg.DBPath+".setup-token", []byte(setupToken+"\n"), 0600); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("write initial setup token: %w", err)
+		}
+		logger.Info("initial setup requires the code in this file", "path", cfg.DBPath+".setup-token")
+	}
 	conf, err := config.Load(db, db)
 	if err != nil {
 		db.Close()
@@ -92,6 +120,9 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	}
 	if v := strings.TrimSpace(cfg.EnvXrayBin); v != "" {
 		conf.XrayBinary = v
+	} else if !allowedPanelBinary(conf.XrayBinary, "") {
+		logger.Warn("custom Xray path requires PULSE_XRAY_BIN; using default")
+		conf.XrayBinary = "xray"
 	}
 	if conf.VAPIDPublic == "" || conf.VAPIDPrivate == "" {
 		priv, pub, err := webpush.GenerateVAPIDKeys()
@@ -115,22 +146,24 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	logSink := newLogSink(db)
 	logger = slog.New(newDualHandler(logger.Handler(), logSink))
 	a := &App{
-		cfg:        cfg,
-		db:         db,
-		logger:     logger,
-		auth:       newAuth(conf.SessionSecret, db),
-		hub:        newHub(),
-		probes:     probes,
-		xray:       xrayEngine,
-		links:      newAgentLinkHub(),
-		logs:       logSink,
-		conf:       conf,
-		start:      time.Now(),
-		running:    map[int64]bool{},
-		slots:      make(chan struct{}, 20),
-		notifyLast: map[string]time.Time{},
-		linkSeen:   map[int64]bool{},
-		restSeen:   map[int64]int64{},
+		cfg:         cfg,
+		setupToken:  setupToken,
+		proxies:     proxies,
+		db:          db,
+		logger:      logger,
+		auth:        newAuth(conf.SessionSecret, db),
+		hub:         newHub(),
+		probes:      probes,
+		xray:        xrayEngine,
+		links:       newAgentLinkHub(),
+		logs:        logSink,
+		conf:        conf,
+		start:       time.Now(),
+		running:     map[int64]bool{},
+		slots:       make(chan struct{}, 20),
+		notifyUntil: map[string]time.Time{},
+		linkSeen:    map[int64]bool{},
+		restSeen:    map[int64]int64{},
 	}
 	a.grpc = grpc.NewServer(
 		grpc.MaxRecvMsgSize(16<<20),
@@ -253,7 +286,7 @@ func (a *App) Handler() http.Handler {
 
 	mux.HandleFunc("/", a.handleStatic)
 
-	return a.recoverer(a.securityHeaders(a.csrfGuard(a.apiLogger(mux))))
+	return a.recoverer(a.forwardedHeaders(a.securityHeaders(a.csrfGuard(a.apiLogger(mux)))))
 }
 
 func (a *App) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -276,7 +309,11 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleAuthState(w http.ResponseWriter, r *http.Request) {
-	users, _ := a.db.CountUsers()
+	users, err := a.db.CountUsers()
+	if err != nil {
+		writeErr(w, 500, "خطا در بررسی وضعیت حساب")
+		return
+	}
 	authenticated := false
 	username := ""
 	if u, ok := a.auth.verify(r); ok {
@@ -303,19 +340,28 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		SetupToken string `json:"setup_token"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if a.setupToken == "" || !hmac.Equal([]byte(a.setupToken), []byte(strings.TrimSpace(body.SetupToken))) {
+		writeErr(w, http.StatusForbidden, "کد راه‌اندازی معتبر نیست")
+		return
+	}
 	body.Username = strings.TrimSpace(body.Username)
-	if len(body.Username) < 3 || len(body.Username) > 32 {
+	if n := len([]rune(body.Username)); n < 3 || n > 32 {
 		writeErr(w, 400, "نام کاربری باید بین 3 تا 32 کاراکتر باشد")
 		return
 	}
-	if len(body.Password) < 8 {
+	if len(body.Password) > 72 {
+		writeErr(w, 400, "رمز عبور باید حداکثر 72 بایت باشد")
+		return
+	}
+	if len([]rune(body.Password)) < 8 {
 		writeErr(w, 400, "رمز عبور باید حداقل 8 کاراکتر باشد")
 		return
 	}
@@ -325,12 +371,19 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.db.CreateUser(body.Username, hash); err != nil {
+		if errors.Is(err, store.ErrAlreadySetup) {
+			writeErr(w, http.StatusConflict, "حساب مدیریت از قبل ساخته شده است")
+			return
+		}
 		writeErr(w, 500, "ساخت حساب ناموفق بود")
 		return
 	}
+	_ = os.Remove(a.cfg.DBPath + ".setup-token")
 	a.db.AddAudit(body.Username, "setup", "حساب مدیریت ساخته شد")
 	a.logFor("security").Info("admin account created", "username", body.Username, "ip", clientIP(r))
-	a.auth.issue(w, r, body.Username)
+	if !a.auth.issue(w, r, body.Username, hash) {
+		return
+	}
 	writeData(w, map[string]any{"username": body.Username})
 }
 
@@ -350,6 +403,10 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Username = strings.TrimSpace(body.Username)
+	if len(body.Username) > 128 || len(body.Password) > 72 {
+		writeErr(w, http.StatusUnauthorized, "نام کاربری یا رمز عبور نادرست است")
+		return
+	}
 	user, err := a.db.GetUser(body.Username)
 	if err != nil {
 		writeErr(w, 500, "خطا در ورود")
@@ -361,26 +418,29 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "ابتدا حساب مدیریت را بسازید")
 			return
 		}
-		a.auth.fail(ip)
 		a.logFor("security").Warn("login failed", "username", body.Username, "ip", ip)
 		writeErr(w, http.StatusUnauthorized, "نام کاربری یا رمز عبور نادرست است")
 		return
 	}
 	if !a.auth.checkPassword(user.PasswordHash, body.Password) {
-		a.auth.fail(ip)
 		a.logFor("security").Warn("login failed", "username", body.Username, "ip", ip)
 		writeErr(w, http.StatusUnauthorized, "نام کاربری یا رمز عبور نادرست است")
 		return
 	}
 	a.auth.reset(ip)
-	a.auth.issue(w, r, user.Username)
+	if !a.auth.issue(w, r, user.Username, user.PasswordHash) {
+		return
+	}
 	a.logFor("security").Info("login succeeded", "username", user.Username, "ip", ip)
 	a.db.AddAudit(user.Username, "login", "ورود موفق از "+ip)
 	writeData(w, map[string]any{"username": user.Username})
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
-	a.auth.clear(w)
+	if err := a.auth.clear(w, r); err != nil {
+		writeErr(w, 500, "خروج از حساب ناموفق بود")
+		return
+	}
 	writeData(w, map[string]any{"ok": true})
 }
 
@@ -394,7 +454,11 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if len(body.NewPassword) < 8 {
+	if len(body.NewPassword) > 72 {
+		writeErr(w, 400, "رمز عبور باید حداکثر 72 بایت باشد")
+		return
+	}
+	if len([]rune(body.NewPassword)) < 8 {
 		writeErr(w, 400, "رمز عبور جدید باید حداقل 8 کاراکتر باشد")
 		return
 	}
@@ -412,15 +476,24 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "خطا در رمزگذاری")
 		return
 	}
-	if err := a.db.UpdatePassword(username, hash); err != nil {
+	if err := a.db.UpdatePassword(username, user.PasswordHash, hash); err != nil {
 		writeErr(w, 500, "تغییر رمز ناموفق بود")
 		return
 	}
+	a.auth.sessionsChanged()
 	a.db.AddAudit(username, "password", "رمز عبور تغییر کرد")
+	if !a.auth.issue(w, r, username, hash) {
+		return
+	}
 	writeData(w, map[string]any{"ok": true})
 }
 
 func (a *App) handleStream(w http.ResponseWriter, r *http.Request) {
+	changed := a.auth.sessionChanges()
+	if _, valid := a.auth.verify(r); !valid {
+		writeErr(w, http.StatusUnauthorized, "نشست منقضی شده است")
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "SSE پشتیبانی نمی‌شود")
@@ -440,7 +513,15 @@ func (a *App) handleStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-changed:
+			changed = a.auth.sessionChanges()
+			if _, valid := a.auth.verify(r); !valid {
+				return
+			}
 		case <-heartbeat.C:
+			if _, valid := a.auth.verify(r); !valid {
+				return
+			}
 			fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
 		case msg, ok := <-ch:
@@ -531,16 +612,25 @@ func (a *App) csrfGuard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			writeErr(w, http.StatusForbidden, "درخواست از منبع نامعتبر رد شد")
+			return
+		}
 		if origin := r.Header.Get("Origin"); origin != "" {
 			u, err := url.Parse(origin)
-			if err != nil || !sameHost(u.Host, r) {
+			scheme := "http"
+			if requestIsHTTPS(r) {
+				scheme = "https"
+			}
+			if err != nil || u.Scheme != scheme || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || !sameHost(u.Host, r) {
 				a.logFor("security").Warn("CSRF origin rejected", "origin", origin, "host", r.Host, "path", r.URL.Path)
 				writeErr(w, http.StatusForbidden, "درخواست از منبع نامعتبر رد شد")
 				return
 			}
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-			if r.ContentLength > 0 && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+			media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if r.ContentLength != 0 && (err != nil || media != "application/json") {
 				a.logFor("security").Warn("non-JSON API body rejected", "path", r.URL.Path, "content_type", r.Header.Get("Content-Type"))
 				writeErr(w, http.StatusUnsupportedMediaType, "بدنه درخواست باید JSON باشد")
 				return
@@ -555,10 +645,7 @@ func sameHost(originHost string, r *http.Request) bool {
 	if originHost == strings.ToLower(r.Host) {
 		return true
 	}
-	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" {
-		return originHost == strings.ToLower(strings.TrimSpace(strings.Split(fh, ",")[0]))
-	}
-	return false
+	return originHost != "" && trustedProxy(r) && strings.EqualFold(originHost, r.Header.Get("X-Forwarded-Host"))
 }
 
 func (a *App) recoverer(next http.Handler) http.Handler {
@@ -580,6 +667,7 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	m := cmux.New(listener)
+	m.SetReadTimeout(10 * time.Second)
 	grpcL := m.MatchWithWriters(cmux.HTTP2MatchHeaderFieldPrefixSendSettings("content-type", "application/grpc"))
 	httpL := m.Match(cmux.Any())
 	srv := &http.Server{

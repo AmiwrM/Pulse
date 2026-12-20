@@ -30,7 +30,11 @@ const (
 	maxXrayBinaryBytes  = 256 << 20
 )
 
-var releaseVersionRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var releaseVersionRE = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$`)
+
+func ValidRelease(version string) bool {
+	return version == "latest" || (len(version) <= 64 && releaseVersionRE.MatchString(version))
+}
 
 // UpdateOptions controls a manual Xray core update.
 type UpdateOptions struct {
@@ -63,9 +67,6 @@ type UpdateResult struct {
 // ManagedTargetPath resolves the Pulse-owned Xray path. It is never derived
 // from the user-configured binary path so a system Xray can never be replaced.
 func ManagedTargetPath() string {
-	if value := strings.TrimSpace(os.Getenv("PULSE_XRAY_MANAGED_PATH")); value != "" {
-		return value
-	}
 	return DefaultManagedBinaryPath
 }
 
@@ -90,7 +91,7 @@ func xrayReleaseBase(version, baseOverride string) (string, error) {
 	if version == "" || strings.EqualFold(version, "latest") {
 		return "https://github.com/" + DefaultXrayRepository + "/releases/latest/download/", nil
 	}
-	if !releaseVersionRE.MatchString(version) {
+	if !ValidRelease(version) {
 		return "", fmt.Errorf("invalid Xray version: %s", version)
 	}
 	if !strings.HasPrefix(strings.ToLower(version), "v") {
@@ -167,6 +168,12 @@ func UpdateXray(ctx context.Context, opts UpdateOptions) (UpdateResult, error) {
 	if target == "" {
 		return UpdateResult{}, errors.New("Xray target path is empty")
 	}
+	if opts.BaseURL == "" && target != DefaultManagedBinaryPath {
+		return UpdateResult{}, errors.New("unmanaged Xray update path")
+	}
+	if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
+		return UpdateResult{}, errors.New("Xray target must be a regular file")
+	}
 	client := opts.Client
 	if client == nil {
 		client = &http.Client{Timeout: 3 * time.Minute}
@@ -206,6 +213,12 @@ func UpdateXray(ctx context.Context, opts UpdateOptions) (UpdateResult, error) {
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return UpdateResult{}, fmt.Errorf("create %s: %w", parent, err)
 	}
+	if target == DefaultManagedBinaryPath {
+		resolved, err := filepath.EvalSymlinks(parent)
+		if err != nil || resolved != parent {
+			return UpdateResult{}, errors.New("refusing redirected Xray directory")
+		}
+	}
 	tmp, err := os.CreateTemp(parent, ".xray-update-*")
 	if err != nil {
 		return UpdateResult{}, fmt.Errorf("create temporary Xray binary in %s: %w", parent, err)
@@ -241,8 +254,14 @@ func UpdateXray(ctx context.Context, opts UpdateOptions) (UpdateResult, error) {
 	}
 
 	previousVersion := ""
+	if want := strings.TrimPrefix(strings.TrimSpace(opts.Version), "v"); want != "" && want != "latest" && want != version {
+		return UpdateResult{}, fmt.Errorf("expected Xray %s, received %s", want, version)
+	}
 	if before, err := validateXrayBinary(target); err == nil {
 		previousVersion, _ = parseXrayVersionOutput(before)
+	}
+	if err := ctx.Err(); err != nil {
+		return UpdateResult{}, err
 	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		return UpdateResult{}, fmt.Errorf("replace %s: %w", target, err)
