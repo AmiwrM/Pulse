@@ -1,8 +1,8 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=26';
-import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=26';
+import { lineChart, sparkline } from './charts.js?v=27';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=27';
 
 initI18n();
 
@@ -1979,7 +1979,7 @@ function renderRules() {
   $('#view').innerHTML = `
     <div class="banner">
       <div class="banner-ico">${icon('sliders')}</div>
-      <div class="banner-body"><b>موتور قوانین، قلب هوشمند پالس</b><p>هر قانون تعیین می‌کند چه رویدادی، چه زمانی و از طریق کدام کانال اطلاع داده شود. کانال‌ها را در صفحه <a href="#/notifications" style="color:var(--link-text)">اعلان‌ها</a> پیکربندی کنید.</p></div>
+      <div class="banner-body"><b>موتور قوانین</b><p>هر قانون تعیین می‌کند چه رویدادی، چه زمانی و از طریق کدام کانال اطلاع داده شود. کانال‌ها را در صفحه <a href="#/notifications" style="color:var(--link-text)">اعلان‌ها</a> پیکربندی کنید.</p></div>
       <button class="btn btn-primary btn-sm" type="button" data-action="new-rule">${icon('plus')} قانون جدید</button>
     </div>
     <div class="section-head"><div><h2><span class="dot-mark"></span> قوانین فعال</h2><p>${num(rules.filter((r) => r.enabled).length)} قانون فعال از ${num(rules.length)}</p></div><div class="head-actions"><span class="chip">${icon('clock')} زمان‌بندی هوشمند</span></div></div>
@@ -3030,12 +3030,12 @@ function openAgentGuide() {
     subtitle: 'پایش منابع سرور در کمتر از دو دقیقه',
     size: 'lg',
     body: `<div class="steps">
-      <div class="step"><span class="step-num">1</span><p><b>یک ایجنت بساز</b> تا توکن اختصاصی و دستور نصب یک‌خطی برایت ساخته شود.</p></div>
-      <div class="step"><span class="step-num">2</span><p>همان دستور را روی VPS مقصد با <code>sudo</code> اجرا کن. اینستالر باینری را از Release رسمی می‌گیرد، سرویس systemd را می‌سازد و توکن را در <code>/etc/pulse/agent.env</code> امن نگه می‌دارد.</p></div>
-      <div class="step"><span class="step-num">3</span><p>وضعیت اتصال زنده را با <code>pulse-a status</code> ببین. آمار هر 1 ثانیه می‌رسد و در قطعی موقت، ایجنت با backoff خودکار دوباره وصل می‌شود.</p></div>
+      <div class="step"><span class="step-num">1</span><p><b>یک ایجنت بسازید</b> تا توکن اختصاصی و دستور نصب یک‌خطی برایتان ساخته شود.</p></div>
+      <div class="step"><span class="step-num">2</span><p>همان دستور را روی VPS مقصد با <code>sudo</code> اجرا کنید. اسکریپت نصب باینری را از Release رسمی می‌گیرد، سرویس systemd را می‌سازد و توکن را در <code>/etc/pulse/agent.env</code> امن نگه می‌دارد.</p></div>
+      <div class="step"><span class="step-num">3</span><p>وضعیت اتصال زنده را با <code>pulse-a status</code> ببینید. آمار هر 1 ثانیه می‌رسد و در قطعی موقت، ایجنت با backoff خودکار دوباره وصل می‌شود.</p></div>
     </div>
     <div class="agent-rest-note">${icon('signal')} اتصال gRPC با fallback به WebSocket و REST؛ keep-alive، تلاش مجدد خودکار و پایش آخرین گزارش.</div>
-    <div class="warning-note">${icon('shield')} <div>ایجنت با دسترسی root برای خواندن آمار WireGuard و وضعیت systemd اجرا می‌شود. توکن را در جای امن نگه دار.</div></div>`,
+    <div class="warning-note">${icon('shield')} <div>ایجنت با دسترسی root برای خواندن آمار WireGuard و وضعیت systemd اجرا می‌شود. توکن را در جای امن نگه دارید.</div></div>`,
     footer: `<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">بستن</button><button class="btn btn-primary btn-sm" type="button" data-action="new-agent">${icon('plus')} ساخت ایجنت</button>`,
   });
 }
@@ -3058,7 +3058,7 @@ function openAgentToken(data, title = 'ایجنت آماده نصب است') {
       <div class="install-card">
         <div class="install-card-head"><span class="install-badge">${icon('terminal')} نصب یک‌خطی</span><span class="chip green">gRPC</span></div>
         <div class="code-block" id="agent-install">${esc(install)}<button class="copy-btn" type="button" data-action="copy" data-copy-target="agent-install">کپی</button></div>
-        <div class="install-help">روی VPS مقصد، با کاربر root اجرا کن. اسکریپت باینری را از GitHub Releases دانلود می‌کند، Xray رسمی را برای تست کانفیگ نصب می‌کند و سرویس <code>pulse-a</code> را با اتصال زنده بالا می‌آورد.</div>
+        <div class="install-help">روی VPS مقصد، با کاربر root اجرا کنید. اسکریپت باینری را از GitHub Releases دانلود می‌کند، Xray رسمی را برای تست کانفیگ نصب می‌کند و سرویس <code>pulse-a</code> را با اتصال زنده بالا می‌آورد.</div>
       </div>
       <div class="token-box" style="margin-top:14px"><b>AGENT TOKEN</b><code id="agent-token">${esc(data.token || '')}</code><button class="btn btn-sm btn-ghost" style="margin-top:6px" type="button" data-action="copy" data-copy-target="agent-token">${icon('copy')} کپی توکن</button></div>
       <div class="agent-rest-note">${icon('signal')} پروتکل ایجنت: gRPC + WebSocket + fallback REST · گزارش زندهٔ 1 ثانیه‌ای</div>
@@ -3066,7 +3066,7 @@ function openAgentToken(data, title = 'ایجنت آماده نصب است') {
         <summary>${icon('sliders')} نصب دستی / عیب‌یابی پیشرفته</summary>
         ${data.download_command ? `<div style="margin-top:10px"><div class="form-section-title">${icon('download')} دریافت باینری</div><div class="code-block" id="agent-download">${esc(data.download_command)}<button class="copy-btn" type="button" data-action="copy" data-copy-target="agent-download">کپی</button></div></div>` : ''}
         <div style="margin-top:10px"><div class="form-section-title">${icon('server')} اجرای مستقیم</div><div class="code-block" id="agent-cmd">${esc(data.command || '')}<button class="copy-btn" type="button" data-action="copy" data-copy-target="agent-cmd">کپی</button></div></div>
-        <div style="margin-top:10px"><div class="form-section-title">${icon('server')} سرویس systemd</div><button class="copy-btn" style="position:static;margin-bottom:5px" type="button" data-action="copy" data-copy-target="agent-unit">کپی unit</button><div class="code-block" id="agent-unit">${esc(unit)}</div></div>
+        <div style="margin-top:10px"><div class="form-section-title">${icon('server')} سرویس systemd</div><button class="copy-btn" style="position:static;margin-bottom:5px" type="button" data-action="copy" data-copy-target="agent-unit">کپی فایل unit</button><div class="code-block" id="agent-unit">${esc(unit)}</div></div>
       </details>`,
     footer: `<button class="btn btn-primary btn-sm" type="button" data-action="close-modal">متوجه شدم</button>`,
   });
@@ -3451,7 +3451,7 @@ async function onDocumentClick(e) {
         break;
       }
       case 'delete-monitor': {
-        const ok = await confirmAction({ title: 'حذف مانیتور', message: 'با حذف این مانیتور، تاریخچه بررسی‌ها و رخدادهای آن هم پاک می‌شود. مطمئن هستید؟', confirmText: 'حذف کن', danger: true });
+        const ok = await confirmAction({ title: 'حذف مانیتور', message: 'با حذف این مانیتور، تاریخچه بررسی‌ها و رخدادهای آن هم پاک می‌شود. مطمئن هستید؟', confirmText: 'حذف', danger: true });
         if (!ok) break;
         await api(`/api/monitors/${id}`, { method: 'DELETE' });
         closeModal(true);
@@ -3564,7 +3564,7 @@ async function onDocumentClick(e) {
       }
       case 'delete-agent': {
         const a = state.agents.find((x) => x.id === id);
-        const ok = await confirmAction({ title: 'حذف ایجنت', message: `سرور «${a?.name || ''}» و تمام تاریخچه منابع آن پاک می‌شود. ادامه می‌دهید؟`, confirmText: 'حذف کن', danger: true });
+        const ok = await confirmAction({ title: 'حذف ایجنت', message: `سرور «${a?.name || ''}» و تمام تاریخچه منابع آن پاک می‌شود. ادامه می‌دهید؟`, confirmText: 'حذف', danger: true });
         if (!ok) break;
         await api(`/api/agents/${id}`, { method: 'DELETE' });
         closeModal(true);
@@ -3659,7 +3659,7 @@ async function onDocumentClick(e) {
         break;
       }
       case 'cf-disable': {
-        const ok = await confirmAction({ title: 'غیرفعال‌سازی اتوماسیون', message: 'سوییچ خودکار DNS غیرفعال شود؟ توکن ذخیره می‌ماند و می‌توانید بعداً دوباره فعال کنید.', confirmText: 'غیرفعال کن' });
+        const ok = await confirmAction({ title: 'غیرفعال‌سازی اتوماسیون', message: 'سوییچ خودکار DNS غیرفعال شود؟ توکن ذخیره می‌ماند و می‌توانید بعداً دوباره فعال کنید.', confirmText: 'غیرفعال کردن' });
         if (!ok) break;
         await api('/api/settings', { method: 'PUT', body: { cloudflare_enabled: false } });
         toast('اتوماسیون DNS غیرفعال شد', 'success');
@@ -4192,7 +4192,7 @@ async function onDocumentSubmit(e) {
         message: EN
           ? `Permanently delete ${period === 'all' ? 'all eligible records' : 'records older than ' + period.replace('d', ' days')} in ${categories.length} selected categories?`
           : `${period === 'all' ? 'همهٔ رکوردهای قابل حذف' : 'داده‌های قدیمی‌تر از «' + periodLabel + '»'} از ${num(categories.length)} دستهٔ انتخاب‌شده برای همیشه حذف شوند؟`,
-        confirmText: 'پاک‌سازی کن',
+        confirmText: 'پاک‌سازی',
         danger: true,
       });
       if (!ok) return;

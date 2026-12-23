@@ -1,20 +1,33 @@
 # Changelog
 
+## 1.11.1
+
+- Complete the English translations for first-run setup, sign-in and
+  password errors, confirmation dialogs, follow-up messages, and remaining
+  API errors.
+- Clean up Persian and English UI copy, remove duplicate and unreachable
+  translation rules, and tighten the README and changelog.
+- Bump the service worker cache version so installed PWAs pick up the new
+  assets.
+
 ## 1.11.0
 
 - Embed the standard Vazirmatn variable font, use Latin digits in both
-  languages and correct English byte units and relative times.
-- Protect first-run setup with a local one-time code. The installer reads
-  it automatically. Existing administrators must sign in again on upgrade.
-- Revoke sessions on logout and password change. Trust forwarded headers
-  only from loopback or `PULSE_TRUSTED_PROXIES`.
-- Exclude private monitor options and credential-bearing URLs from exports,
-  outbound events and request errors. Use final URLs for authenticated
-  endpoints. Custom Xray executables require `PULSE_XRAY_BIN`.
-- Require verification of official release downloads, harden update file
-  handling, and update Go dependencies.
+  languages, and correct English byte units and relative times.
+- Require the one-time setup code in `pulse.db.setup-token` for first-run
+  setup; the installer reads it automatically. Existing administrators must
+  sign in again on upgrade.
+- Revoke sessions on logout and password change. Read forwarded headers only
+  from loopback or `PULSE_TRUSTED_PROXIES`.
+- Leave private monitor options and credential-bearing URLs out of exports,
+  outbound events, and request errors. Do not forward headers or credentials
+  across origins on redirects, and record only the sanitized final URL.
+  Custom Xray executables require `PULSE_XRAY_BIN` so the panel cannot launch
+  an arbitrary path from settings.
+- Verify official release downloads, harden update file handling, and update
+  Go dependencies.
 - Fix bulk Xray update timing, stale command results, duplicate alerts,
-  Telegram titles, resource alert status and form draft restoration.
+  Telegram titles, resource alert status, and form draft restoration.
 
 ## 1.10.0
 
@@ -22,12 +35,12 @@
   reshuffle the list.
 - Added multi-select bulk commands for servers: restart, agent update and
   Xray core update, with per-server results and audit logging.
-- Added manual **Update Xray Core** for the panel (root path-unit helper or
-  Docker root mode) and for agents over the live command channel. Updates
-  download the official XTLS release, verify its `.dgst` SHA256 digest,
-  validate the binary and atomically replace only `/usr/local/lib/pulse/xray`.
-  System Xray and VPN services are never touched. `pulse xray update` is also
-  available from the CLI.
+- Added manual Xray core updates for the panel (through the root path-unit
+  helper or Docker root mode) and for agents over the live command channel.
+  Updates download the official XTLS release, verify its `.dgst` SHA256
+  digest, validate the binary and atomically replace only
+  `/usr/local/lib/pulse/xray`. System Xray and VPN services are never touched.
+- Added `pulse xray update` to the CLI.
 - Installers and Docker now verify the Xray release SHA256 digest before
   installing Xray.
 - Added time-based manual data cleanup in Settings → System with row counts,
@@ -67,7 +80,7 @@
 
 ## 1.8.0
 
-- Added **multiple Cloudflare accounts** with create, edit, enable/disable and
+- Added multiple Cloudflare accounts with create, edit, enable/disable and
   delete actions. Each account keeps its own token and is never returned to the
   browser.
 - Added DNS record create, edit and delete from the panel for A, AAAA, CNAME,
@@ -86,13 +99,13 @@
 
 - Removed the remaining Persian digits from UI strings, translation keys,
   charts and server-side formatted messages; all numbers are Latin now.
-- Split Settings into **General**, **Xray Core** and **System** tabs.
+- Split Settings into General, Xray Core and System tabs.
 - Added a notification template editor with `{emoji}`, `{title}`, `{monitor}`,
   `{reason}`, `{details}`, `{failed_configs}`, `{message}`, `{time}` and more,
   plus a live preview and HTML support for Telegram.
 - Proxy failures now include the names and errors of failed configs in the
   incident reason and notification placeholders.
-- Added a **Virtualizor VPS** monitor type using the admin API. It reports
+- Added a Virtualizor VPS monitor type using the admin API. It reports
   running/suspended state, monthly traffic used and remaining, and raises
   warning/critical incidents at configurable thresholds.
 - The agent now reports its own public IP in Hello and every report, so gRPC
@@ -104,7 +117,7 @@
 
 - All panel numbers now use Latin digits, including the Persian UI and charts.
   Dates remain Jalali in Persian but use Latin digits too.
-- The Logs page is English-only and has a persisted **Auto refresh** switch.
+- The Logs page is English-only and has a persisted Auto refresh switch.
   Auto refresh is off by default and polls every 4 seconds when enabled.
 - Modals no longer close when the backdrop is clicked, and closing a dialog
   with unsaved fields asks for confirmation first. Mobile sheets now have a
@@ -113,10 +126,10 @@
 - Fixed the extra left gutter on iPhone/mobile and added safe-area padding.
 - Agent details now show the IP's country, ISP and ASN (ipwho.is with an
   ip-api fallback, cached for 6 hours).
-- Added **Restart** and **Update** actions for agents in the panel. Restart
+- Added Restart and Update actions for agents in the panel. Restart
   exits the agent so systemd starts it again; update runs in a transient
   systemd unit so the updater is not killed when the agent service restarts.
-- Rules now support a **degraded/warning** trigger, with the warning reason
+- Rules now support a degraded/warning trigger, with the warning reason
   included in Telegram, Web Push and webhook notifications.
 - Rounded the favicon corners.
 
@@ -168,10 +181,10 @@
 
 ## 1.6.0
 
-- Added a full **English** UI with an EN/FA toggle, automatic LTR layout,
+- Added a full English UI with an EN/FA toggle, automatic LTR layout,
   English dates/numbers, and a CSP-safe translation layer. The choice is stored
   in the browser.
-- Added a dedicated **Logs** page and a persistent SQLite log store. Logs are
+- Added a dedicated Logs page and a persistent SQLite log store. Logs are
   split into panel, scheduler, monitor, Xray, Cloudflare, notifications, agent,
   security and API categories, with level/search filters and automatic refresh.
   `pulse logs` can read the same database with category/level/follow filters.
@@ -193,7 +206,7 @@
 - Agents now keep a persistent bidirectional link: gRPC first, WebSocket as a
   reverse-proxy fallback, and REST as the final fallback. Hardware telemetry is
   pushed every second and the link state is reflected immediately in the UI.
-- Added **test from agent** for every monitor type. A monitor can select an
+- Added test from agent for every monitor type. A monitor can select an
   agent as its probe location, so proxy handshakes, TCP, ICMP, HTTP, DNS and
   SSL checks run from that server's network instead of the panel host.
 - A missing or offline probe agent is reported as a degraded probe failure
@@ -222,7 +235,7 @@
   moved from the clipped SVG shape to the SVG element, and the ambient halo
   is a wide radial gradient that reaches transparent before its box ends.
 - Replaced the generic "node" wording with context-appropriate terms:
-  proxy **configs** in the UI, API messages and README.
+  proxy configs in the UI, API messages and README.
 - Slightly enlarged small icons across navigation, buttons, chips, stat cards
   and detail panels for better legibility.
 - Fixed the 24-hour trend panel growing without bound: the canvas wrapper now
@@ -262,7 +275,7 @@
 
 ## 1.4.1
 
-- Agent live reports now default to **1 second**; server cards update in place
+- Agent live reports now default to 1 second; server cards update in place
   over SSE with no full page re-render or visible flicker.
 - Metric history is sampled every 10 seconds to keep the database light.
 - UI bug fixes: stable agent-card patching, live page-summary counts, light-theme
@@ -295,7 +308,7 @@
   the preliminary TCP/TLS probe fails (fixes false negatives on Reality, CDN
   and WebSocket nodes). Proxy check timeouts and the manual check wait were
   increased to match real-handshake cost.
-- The **Check now** button now waits for the result and refreshes the monitor
+- The Check now button now waits for the result and refreshes the monitor
   instead of only queueing a background check.
 - UI polish: consistent line-icon set, agent connection-quality cards, REST
   status, one-line install panel, proxy node health/latency meters and improved
