@@ -24,6 +24,7 @@ func (a *App) scheduler(ctx context.Context) {
 	defer houseTicker.Stop()
 
 	a.runCleanup()
+	lastActivity := nowUnix()
 	for {
 		select {
 		case <-ctx.Done():
@@ -31,6 +32,14 @@ func (a *App) scheduler(ctx context.Context) {
 		case <-monitorTicker.C:
 			a.tickMonitors()
 		case <-agentTicker.C:
+			if now := nowUnix(); now-lastActivity >= 30 || now < lastActivity {
+				if now-lastActivity <= 40 && now > lastActivity {
+					if err := a.db.RecordStatusActivity(lastActivity, now); err != nil {
+						a.logFor("scheduler").Error("record panel activity", "error", err)
+					}
+				}
+				lastActivity = now
+			}
 			a.tickAgents()
 		case <-houseTicker.C:
 			a.runCleanup()
@@ -65,6 +74,11 @@ func (a *App) runMonitor(ctx context.Context, m model.Monitor) checker.Result {
 }
 
 func (a *App) checkOne(ctx context.Context, m model.Monitor) {
+	// A newly committed source revision must see the matching live defaults.
+	if m.Type == "dns" || m.Type == "proxy" {
+		a.settingsMu.Lock()
+		a.settingsMu.Unlock()
+	}
 	res := a.runMonitor(ctx, m)
 	now := time.Now().Unix()
 	if res.ProbeFailed {

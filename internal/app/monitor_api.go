@@ -335,8 +335,7 @@ func (a *App) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasEnabled := old.Enabled
-	oldType, oldTarget := old.Type, old.Target
-	oldProbeAgent := old.ProbeAgentID
+	oldRevision := old.SourceRevision
 	in.apply(old)
 	if err := a.db.UpdateMonitor(old); err != nil {
 		writeErr(w, 500, "ذخیره مانیتور ناموفق بود")
@@ -349,7 +348,7 @@ func (a *App) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if old.Enabled && (enabledChanged || old.Type != oldType || old.Target != oldTarget || old.ProbeAgentID != oldProbeAgent) {
+	if old.Enabled && (enabledChanged || old.SourceRevision != oldRevision) {
 		_ = a.db.ResetMonitorState(id)
 		a.triggerCheck(id)
 	}

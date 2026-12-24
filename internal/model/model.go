@@ -4,14 +4,15 @@ import "encoding/json"
 
 // Monitor is a single watch target (HTTP, TCP, ping, DNS, TLS or proxy config).
 type Monitor struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Target   string `json:"target"`
-	Group    string `json:"group"`
-	Interval int    `json:"interval_sec"`
-	Timeout  int    `json:"timeout_ms"`
-	Enabled  bool   `json:"enabled"`
+	SourceRevision int64  `json:"-"`
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Type           string `json:"type"`
+	Target         string `json:"target"`
+	Group          string `json:"group"`
+	Interval       int    `json:"interval_sec"`
+	Timeout        int    `json:"timeout_ms"`
+	Enabled        bool   `json:"enabled"`
 
 	Config json.RawMessage `json:"config"`
 

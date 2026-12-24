@@ -86,6 +86,7 @@ func (s *Store) StorageCounts() (map[string]int64, error) {
 // categories in one transaction. Active incidents (ended_at=0) are retained
 // even for "all" so an ongoing outage is never hidden by log cleanup.
 func (s *Store) PurgeData(req PurgeRequest) (PurgeResult, error) {
+	defer s.statusEpoch.Add(1)
 	days, all, err := parsePurgePeriod(req.Period)
 	if err != nil {
 		return PurgeResult{}, err
@@ -132,6 +133,11 @@ func (s *Store) PurgeData(req PurgeRequest) (PurgeResult, error) {
 	for _, category := range categories {
 		var query string
 		var args []any
+		if category == "agent_metrics" {
+			if _, err := tx.Exec(`DELETE FROM status_activity WHERE ? OR end < ?`, all, cutoff); err != nil {
+				return PurgeResult{}, err
+			}
+		}
 		switch category {
 		case "app_logs", "notification_log", "audit_log", "checks", "agent_metrics":
 			if all {

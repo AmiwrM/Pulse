@@ -73,6 +73,9 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := rawString(body, "dns_resolver"); ok {
 		next.DNSResolver = strings.TrimSpace(v)
+		if next.DNSResolver == "" {
+			next.DNSResolver = config.DefaultDNSResolver
+		}
 	}
 	if n, ok := rawInt(body, "check_retention_days"); ok {
 		next.CheckRetentionDays = n
@@ -152,6 +155,9 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := rawString(body, "xray_test_url"); ok {
 		next.XrayTestURL = strings.TrimSpace(v)
+		if next.XrayTestURL == "" {
+			next.XrayTestURL = xray.DefaultTestURL
+		}
 	}
 	applySecret(body, "telegram_token", &next.TelegramToken)
 	applySecret(body, "webhook_secret", &next.WebhookSecret)
@@ -166,7 +172,7 @@ func (a *App) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := next.Persist(a.db); err != nil {
+	if err := a.db.SavePanelSettings(next.StorageValues(), next.DNSResolver != current.DNSResolver, next.XrayTestURL != current.XrayTestURL); err != nil {
 		writeErr(w, 500, "ذخیره تنظیمات ناموفق بود")
 		return
 	}

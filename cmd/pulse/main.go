@@ -16,7 +16,7 @@ import (
 	"pulse/internal/app"
 )
 
-var version = "1.11.1"
+var version = "1.12.0-beta.1"
 
 func main() {
 	if handleManagementCLI(os.Args[1:]) {

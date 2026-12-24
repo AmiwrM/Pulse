@@ -131,6 +131,7 @@ func (s *Store) TouchAgent(id int64, at int64) error {
 }
 
 func (s *Store) DeleteAgent(id int64) error {
+	defer s.statusEpoch.Add(1)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -138,7 +139,7 @@ func (s *Store) DeleteAgent(id int64) error {
 	defer tx.Rollback()
 	// A monitor must never keep pointing at a deleted probe. Falling back to
 	// the panel is safer than silently running the check somewhere unintended.
-	if _, err := tx.Exec(`UPDATE monitors SET probe_agent_id=0, updated_at=? WHERE probe_agent_id=?`, nowUnix(), id); err != nil {
+	if _, err := tx.Exec(`UPDATE monitors SET probe_agent_id=0, source_revision=source_revision+1, updated_at=? WHERE probe_agent_id=?`, nowUnix(), id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agents WHERE id=?`, id); err != nil {

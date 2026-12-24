@@ -52,6 +52,18 @@ For automatic DNS failover, connect Cloudflare in the panel and set a backup add
 
 <a name="maintenance"></a>
 
+## Status pages
+
+Create a draft under **Status pages**. Choose a monitor or an individual proxy configuration and give it a public name. Select a destination agent for a direct connection and add an intermediate agent for a tunnel. Traffic reflects the whole node. Pulse measures latency from the check location.
+
+Under **Live bandwidth**, select the agents to include in the total and choose whether to show rates beside destinations. The numbers represent all network traffic reported by the selected agents.
+
+Under **Page visibility**, you can hide service latency for the whole page while keeping each service's own setting, and turn off traffic labels and meters separately for Light, Normal, and Busy.
+
+Choose history rows and periods separately. Gray blocks indicate missing data. Public monitor history starts with the first check after upgrading or changing the source. Reselect changed sources to approve them again.
+
+Preview the draft before publishing. Anyone with the `/status/your-page` link can view it without signing in. Use **Unpublish** to disable the link.
+
 ## Updates and backups
 
 - **VPS:** Run `sudo pulse update` for the panel and `sudo pulse-a update` on the agent's server. For logs, use `sudo pulse logs` or `sudo pulse-a logs`.

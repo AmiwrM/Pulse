@@ -47,16 +47,17 @@ type Config struct {
 }
 
 type App struct {
-	cfg    Config
-	db     *store.Store
-	logger *slog.Logger
-	auth   *authManager
-	hub    *Hub
-	probes *checker.Manager
-	xray   *xray.Engine
-	links  *agentLinkHub
-	logs   *logSink
-	grpc   *grpc.Server
+	statusCache statusCache
+	cfg         Config
+	db          *store.Store
+	logger      *slog.Logger
+	auth        *authManager
+	hub         *Hub
+	probes      *checker.Manager
+	xray        *xray.Engine
+	links       *agentLinkHub
+	logs        *logSink
+	grpc        *grpc.Server
 
 	confMu     sync.RWMutex
 	conf       *config.Settings
@@ -222,6 +223,14 @@ func (a *App) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/stream", a.requireAuth(a.handleStream))
 	mux.HandleFunc("GET /api/summary", a.requireAuth(a.handleSummary))
+	mux.HandleFunc("GET /api/status-pages/sources", a.requireAuth(a.handleStatusSources))
+	mux.HandleFunc("GET /api/status-pages/{id}/preview", a.requireAuth(a.handleStatusSnapshot))
+	mux.HandleFunc("GET /api/public/status/{slug}", a.handleStatusSnapshot)
+	mux.HandleFunc("GET /status/{slug}", a.handleStatusHTML)
+	mux.HandleFunc("GET /status-preview/{id}", a.requireAuth(a.handleStatusHTML))
+	for _, route := range []string{"GET /api/status-pages", "POST /api/status-pages", "GET /api/status-pages/{id}", "PUT /api/status-pages/{id}", "DELETE /api/status-pages/{id}"} {
+		mux.HandleFunc(route, a.requireAuth(a.handleStatusPages))
+	}
 
 	mux.HandleFunc("GET /api/monitors", a.requireAuth(a.handleListMonitors))
 	mux.HandleFunc("POST /api/monitors", a.requireAuth(a.handleCreateMonitor))
@@ -534,12 +543,34 @@ func (a *App) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (a *App) handleStatusHTML(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if slug := r.PathValue("slug"); slug != "" {
+		if _, err := a.db.PublishedStatusPage(slug); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	data, err := web.Files.ReadFile("status.html")
+	if err != nil {
+		http.Error(w, "UI not embedded", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(data)
+}
+
 func (a *App) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeErr(w, http.StatusNotFound, "مسیر پیدا نشد")
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if name == "status.html" || name == "status" || strings.HasPrefix(name, "status/") {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+		return
+	}
 	if name == "" || name == "." {
 		name = "index.html"
 	}

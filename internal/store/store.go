@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
 
 // Store is the SQLite persistence layer.
 type Store struct {
-	db *sql.DB
+	db          *sql.DB
+	statusEpoch atomic.Uint64
 }
 
 func Open(path string) (*Store, error) {
@@ -50,6 +52,19 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) DB() *sql.DB { return s.db }
 
 const schema = `
+CREATE TABLE IF NOT EXISTS status_activity (
+	start INTEGER PRIMARY KEY,
+	end INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS status_pages (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	revision INTEGER NOT NULL DEFAULT 1,
+	slug TEXT NOT NULL UNIQUE,
+	title TEXT NOT NULL,
+	language TEXT NOT NULL,
+	published INTEGER NOT NULL DEFAULT 0,
+	layout TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS users (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	username TEXT NOT NULL UNIQUE,
@@ -250,6 +265,18 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	// Lightweight upgrades for databases created by older releases.
+	// Legacy check rows have no verifiable source. Keep them private.
+	for _, column := range []struct{ table, initial string }{{"monitors", "1"}, {"checks", "0"}} {
+		var exists int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name='source_revision'`, column.table).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			if _, err := s.db.Exec(`ALTER TABLE ` + column.table + ` ADD COLUMN source_revision INTEGER NOT NULL DEFAULT ` + column.initial); err != nil {
+				return err
+			}
+		}
+	}
 	var hasOffline int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('agents') WHERE name='offline_notified'`).Scan(&hasOffline); err == nil && hasOffline == 0 {
 		_, _ = s.db.Exec(`ALTER TABLE agents ADD COLUMN offline_notified INTEGER NOT NULL DEFAULT 0`)

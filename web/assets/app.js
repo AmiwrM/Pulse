@@ -1,8 +1,9 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=27';
-import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=27';
+import { lineChart, sparkline } from './charts.js?v=36';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=36';
+import { renderStatusAdmin } from './status-admin.js?v=36';
 
 initI18n();
 
@@ -392,7 +393,7 @@ function openDetailSkeleton(title, subtitle = '') {
     title,
     subtitle,
     size: 'lg',
-    body: `<div class="loading-grid">${Array.from({ length: 3 }).map(() => '<div class="panel loading-card skeleton"></div>').join('')}</div>`,
+    body: `<div class="loading-grid" aria-hidden="true">${Array.from({ length: 3 }).map(() => '<div class="panel loading-card skeleton"></div>').join('')}</div>`,
     onClose: () => { closed = true; },
   });
   return { isClosed: () => closed };
@@ -852,6 +853,7 @@ function scheduleRefresh() {
 const VIEW_META = {
   dashboard: { title: 'داشبورد', crumb: 'مرکز فرمان', sub: 'نمای کلی زیرساخت', icon: 'dashboard' },
   monitors: { title: 'مانیتورها', crumb: 'پایش', sub: 'همه بررسی‌های فعال', icon: 'activity' },
+  'status-pages': { title: 'صفحه‌های وضعیت', crumb: 'پایش', sub: 'مدیریت دسترسی عمومی', icon: 'globe' },
   incidents: { title: 'رخدادها', crumb: 'پایش', sub: 'تاریخچه قطعی و بازیابی', icon: 'alert' },
   servers: { title: 'سرورها', crumb: 'زیرساخت', sub: 'ایجنت‌ها و منابع', icon: 'agent' },
   rules: { title: 'قوانین', crumb: 'اتوماسیون', sub: 'موتور هوشمند هشدار', icon: 'sliders' },
@@ -924,8 +926,8 @@ function renderLoading() {
   let cards = 3;
   if (view === 'dashboard') cards = 4;
   if (view === 'servers') cards = 2;
-  $('#view').innerHTML = `<div class="section-head"><div><h2><span class="dot-mark"></span>در حال دریافت داده…</h2><p>یک لحظه صبر کنید</p></div></div>
-    <div class="loading-grid">${Array.from({ length: cards }).map(() => '<div class="panel loading-card skeleton"></div>').join('')}</div>`;
+  $('#view').innerHTML = `<div class="section-head"><div><h2><span class="spin" aria-hidden="true"></span>در حال دریافت داده…</h2><p>یک لحظه صبر کنید</p></div></div>
+    <div class="loading-grid" aria-hidden="true">${Array.from({ length: cards }).map(() => '<div class="panel loading-card skeleton"></div>').join('')}</div>`;
 }
 
 function renderError(error) {
@@ -955,6 +957,10 @@ async function loadView(view, id, preserveScroll) {
       state.agentsOfflineAfter = state.summary.offline_after_sec || 120;
       renderDashboard();
       updateBadges();
+    } else if (view === 'status-pages') {
+      const [pages, sources] = await Promise.all([api('/api/status-pages'), api('/api/status-pages/sources')]);
+      if (stale()) return;
+      renderStatusAdmin($('#view'), { pages, sources, api, confirmAction, copyText, toast, icon, esc, EN });
     } else if (view === 'monitors') {
       const data = await api('/api/monitors');
       if (stale()) return;
@@ -1137,10 +1143,23 @@ function bindGlobalEvents() {
   document.addEventListener('input', onDocumentInput);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const hadMenu = !!state.userMenu;
+      const hadSidebar = !!$('#sidebar')?.classList.contains('open');
       if (state.confirm) closeConfirm();
       else if (state.modal) closeModal();
-      closeUserMenu();
+      closeUserMenu(hadMenu);
       closeSidebar();
+      if (hadSidebar) $('#menu-btn')?.focus({ preventScroll: true });
+      return;
+    }
+    if (state.userMenu && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      const items = $$('.user-pop button');
+      if (!items.length) return;
+      e.preventDefault();
+      const at = items.indexOf(document.activeElement);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+        : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next].focus();
       return;
     }
     if (e.key === 'Enter' || e.key === ' ') {
@@ -1152,7 +1171,9 @@ function bindGlobalEvents() {
       }
     }
     if (e.key === 'Tab') {
-      const scope = state.confirm?.el || $('.modal-backdrop');
+      const sidebar = $('#sidebar');
+      const mobileSidebar = sidebar?.classList.contains('open') && matchMedia('(max-width: 1020px)').matches ? sidebar : null;
+      const scope = state.confirm?.el || $('.modal-backdrop') || mobileSidebar;
       if (!scope) return;
       const focusable = $$('button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', scope)
         .filter((el) => el.offsetParent !== null);
@@ -1999,7 +2020,7 @@ function renderRules() {
           <span class="chip">${icon('clock')} ${r.cooldown_sec ? 'هر ' + duration(r.cooldown_sec) : 'بدون محدودیت'}</span>
         </div>
         <div class="service-chips">${ruleChannelChips(r.channels)}</div>
-        <div class="rule-foot"><span class="tiny-label">${r.last_fired_at ? 'آخرین اجرا: ' + timeAgo(r.last_fired_at) : 'هنوز اجرا نشده'}</span><div class="rule-actions"><button class="btn btn-sm btn-ghost" type="button" data-action="edit-rule" data-id="${r.id}">${icon('edit')} ویرایش</button><button class="btn btn-sm btn-ghost" type="button" data-action="delete-rule" data-id="${r.id}" style="color:var(--danger-text)" aria-label="حذف قانون ${esc(r.name)}">${icon('trash')}</button></div></div>
+        <div class="rule-foot"><span class="tiny-label">${r.last_fired_at ? 'آخرین اجرا: ' + timeAgo(r.last_fired_at) : 'هنوز اجرا نشده'}</span><div class="rule-actions"><button class="btn btn-sm btn-ghost" type="button" data-action="edit-rule" data-id="${r.id}">${icon('edit')} ویرایش</button><button class="btn btn-sm btn-danger" type="button" data-action="delete-rule" data-id="${r.id}" aria-label="حذف قانون ${esc(r.name)}">${icon('trash')}</button></div></div>
       </article>`;
     }).join('')}</div>` : `<div class="panel empty"><div class="empty-ico">${icon('sliders')}</div><h3>هنوز قانونی نساخته‌اید</h3><p>برای دریافت هشدار قطعی، انقضای SSL یا مصرف بالای منابع، یک قانون بسازید.</p><button class="btn btn-primary btn-sm" type="button" data-action="new-rule">${icon('plus')} ساخت قانون</button></div>`}`;
 }
@@ -2103,7 +2124,7 @@ function cfRecordRows() {
     <td class="record-name">${esc(r.name)}</td>
     <td class="record-content">${esc(r.content)}</td>
     <td>${r.proxied ? '<span class="chip amber">Proxied</span>' : '<span class="chip">DNS Only</span>'}${r.priority ? ` <span class="chip">${num(r.priority)}</span>` : ''}</td>
-    <td style="text-align:left;white-space:nowrap"><button class="btn btn-sm btn-ghost" type="button" data-action="cf-edit-record" data-id="${esc(r.id)}">${icon('edit')} تغییر</button><button class="btn btn-sm btn-ghost" type="button" data-action="cf-delete-record" data-id="${esc(r.id)}" data-name="${esc(r.name)}" style="color:var(--danger-text)">${icon('trash')}</button></td>
+    <td style="text-align:left;white-space:nowrap"><button class="btn btn-sm btn-ghost" type="button" data-action="cf-edit-record" data-id="${esc(r.id)}">${icon('edit')} تغییر</button><button class="btn btn-sm btn-danger" type="button" data-action="cf-delete-record" data-id="${esc(r.id)}" data-name="${esc(r.name)}" aria-label="حذف رکورد ${esc(r.name)}">${icon('trash')}</button></td>
   </tr>`).join('');
 }
 function renderCloudflare() {
@@ -2119,7 +2140,7 @@ function renderCloudflare() {
   const accountRows = accounts.map((a) => `<tr class="${Number(a.id) === Number(state.cfAccount) ? 'cf-account-active' : ''}">
     <td><button class="btn btn-sm btn-ghost" type="button" data-action="cf-select-account" data-id="${a.id}" style="width:100%;justify-content:flex-start">${icon('cloud')} <b>${esc(a.name)}</b></button></td>
     <td><span class="chip ${a.enabled ? 'green' : 'red'}">${a.enabled ? 'فعال' : 'غیرفعال'}</span></td>
-    <td style="text-align:left;white-space:nowrap"><button class="btn btn-sm btn-ghost" type="button" data-action="cf-edit-account" data-id="${a.id}">${icon('edit')} ویرایش</button><button class="btn btn-sm btn-ghost" type="button" data-action="cf-delete-account" data-id="${a.id}" data-name="${esc(a.name)}" style="color:var(--danger-text)">${icon('trash')}</button></td>
+    <td style="text-align:left;white-space:nowrap"><button class="btn btn-sm btn-ghost" type="button" data-action="cf-edit-account" data-id="${a.id}">${icon('edit')} ویرایش</button><button class="btn btn-sm btn-danger" type="button" data-action="cf-delete-account" data-id="${a.id}" data-name="${esc(a.name)}" aria-label="حذف حساب ${esc(a.name)}">${icon('trash')}</button></td>
   </tr>`).join('');
   const accountPanel = configured ? `<div class="panel panel-pad" style="margin-top:16px">
     <div class="chart-head"><div><div class="chart-title">${icon('key')} حساب‌های Cloudflare</div><div class="chart-sub">هر حساب توکن و دامنه‌های مستقل خودش را دارد.</div></div><button class="btn btn-sm btn-primary" type="button" data-action="cf-add-account">${icon('plus')} حساب جدید</button></div>
@@ -2259,7 +2280,7 @@ function renderNotifications() {
           <div class="help">ربات را از <b>@BotFather</b> بسازید و برای گرفتن Chat ID، به ربات پیام دهید و از <b>@userinfobot</b> استفاده کنید. برای کانال، ربات را ادمین کنید.</div>
           <div class="form-error"></div>
         </div>
-        <div class="channel-foot"><button class="btn btn-sm btn-soft" type="submit">${icon('check')} ذخیره</button><div style="display:flex;gap:4px"><button class="btn btn-sm btn-ghost" type="button" data-action="telegram-test">${icon('send')} تست</button>${telegramConfigured ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-telegram" style="color:var(--danger-text)" aria-label="قطع اتصال تلگرام">${icon('trash')}</button>` : ''}</div></div>
+        <div class="channel-foot"><button class="btn btn-sm btn-soft" type="submit">${icon('check')} ذخیره</button><div style="display:flex;gap:4px"><button class="btn btn-sm btn-ghost" type="button" data-action="telegram-test">${icon('send')} تست</button>${telegramConfigured ? `<button class="btn btn-sm btn-danger" type="button" data-action="clear-telegram" aria-label="قطع اتصال تلگرام">${icon('trash')}</button>` : ''}</div></div>
       </form>
 
       <form class="panel channel-card" data-form="push-settings">
@@ -2283,7 +2304,7 @@ function renderNotifications() {
           <div class="help">در هر رویداد، یک JSON به آدرس شما POST می‌شود. هدر <b>X-Pulse-Signature</b> با HMAC-SHA256 امضا می‌شود.</div>
           <div class="form-error"></div>
         </div>
-        <div class="channel-foot"><button class="btn btn-sm btn-soft" type="submit">${icon('check')} ذخیره</button><div style="display:flex;gap:4px"><button class="btn btn-sm btn-ghost" type="button" data-action="webhook-test">${icon('send')} تست</button>${webhookConfigured ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-webhook" style="color:var(--danger-text)" aria-label="حذف وب‌هوک">${icon('trash')}</button>` : ''}</div></div>
+        <div class="channel-foot"><button class="btn btn-sm btn-soft" type="submit">${icon('check')} ذخیره</button><div style="display:flex;gap:4px"><button class="btn btn-sm btn-ghost" type="button" data-action="webhook-test">${icon('send')} تست</button>${webhookConfigured ? `<button class="btn btn-sm btn-danger" type="button" data-action="clear-webhook" aria-label="حذف وب‌هوک">${icon('trash')}</button>` : ''}</div></div>
       </form>
     </div>
 
@@ -3261,38 +3282,58 @@ function applySidebarCollapse(collapsed) {
     btn.title = collapsed ? 'باز کردن منو' : 'جمع کردن منو';
   }
   $$('.nav-item').forEach((item) => {
-    if (!collapsed) { item.removeAttribute('title'); return; }
+    if (!collapsed) {
+      item.removeAttribute('title');
+      item.removeAttribute('aria-label');
+      return;
+    }
     const label = Array.from(item.children).find((child) => child.tagName === 'SPAN'
       && !child.classList.contains('ni') && !child.classList.contains('nav-glow') && !child.classList.contains('nav-badge'));
-    if (label?.textContent.trim()) item.title = label.textContent.trim();
+    if (label?.textContent.trim()) {
+      item.title = label.textContent.trim();
+      item.setAttribute('aria-label', item.title);
+    }
   });
 }
 function toggleSidebarCollapse() {
   applySidebarCollapse(!document.documentElement.classList.contains('sidebar-collapsed'));
 }
 function openSidebar() {
-  $('#sidebar')?.classList.add('open');
+  const sidebar = $('#sidebar');
+  sidebar?.classList.add('open');
   $('#sidebar-backdrop')?.classList.add('show');
+  $('#menu-btn')?.setAttribute('aria-expanded', 'true');
+  if (matchMedia('(max-width: 1020px)').matches) sidebar?.querySelector('.nav-item')?.focus({ preventScroll: true });
 }
 function closeSidebar() {
   $('#sidebar')?.classList.remove('open');
   $('#sidebar-backdrop')?.classList.remove('show');
+  $('#menu-btn')?.setAttribute('aria-expanded', 'false');
 }
 function toggleUserMenu() {
-  if (state.userMenu) { closeUserMenu(); return; }
+  if (state.userMenu) { closeUserMenu(true); return; }
   const el = document.createElement('div');
   el.className = 'user-pop';
+  el.id = 'user-pop';
+  el.setAttribute('role', 'menu');
   el.innerHTML = `<div class="user-pop-head"><b>${esc(state.auth?.username || 'admin')}</b><span>مدیر سامانه</span></div>
-    <button type="button" data-action="go-settings">${icon('settings')} تنظیمات</button>
-    <button type="button" data-action="go-notifications">${icon('bell')} اعلان‌ها</button>
-    <button type="button" data-action="change-password">${icon('key')} تغییر رمز عبور</button>
+    <button type="button" role="menuitem" data-action="go-settings">${icon('settings')} تنظیمات</button>
+    <button type="button" role="menuitem" data-action="go-notifications">${icon('bell')} اعلان‌ها</button>
+    <button type="button" role="menuitem" data-action="change-password">${icon('key')} تغییر رمز عبور</button>
     <div class="divider"></div>
-    <button type="button" class="danger" data-action="logout">${icon('logout')} خروج از حساب</button>`;
+    <button type="button" role="menuitem" class="danger" data-action="logout">${icon('logout')} خروج از حساب</button>`;
   document.body.appendChild(el);
   state.userMenu = el;
+  $('#avatar-btn')?.setAttribute('aria-expanded', 'true');
+  el.querySelector('button')?.focus({ preventScroll: true });
 }
-function closeUserMenu() {
-  if (state.userMenu) { state.userMenu.remove(); state.userMenu = null; }
+function closeUserMenu(restoreFocus = false) {
+  const el = state.userMenu;
+  if (!el) return;
+  el.remove();
+  state.userMenu = null;
+  $('#avatar-btn')?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) $('#avatar-btn')?.focus({ preventScroll: true });
 }
 async function copyText(text) {
   try {
@@ -3412,7 +3453,7 @@ async function onDocumentClick(e) {
         const epochAtStart = state.viewEpoch;
         actionEl.disabled = true;
         actionEl.classList.add('is-busy');
-        actionEl.innerHTML = `<span class="spin"></span> در حال تست…`;
+        actionEl.innerHTML = `<span class="spin" aria-hidden="true"></span> در حال تست…`;
         try {
           const res = await api(`/api/monitors/${id}/check?wait=1`, { method: 'POST', body: {}, timeout: 120000 });
           const status = res.check?.status || res.monitor?.status;

@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const DefaultDNSResolver = "1.1.1.1:53"
+
 // Settings is the application configuration persisted in SQLite.
 type Settings struct {
 	Timezone             string `json:"timezone"`
@@ -99,7 +101,7 @@ func Load(st reader, wr writer) (*Settings, error) {
 	s := &Settings{
 		Timezone:             "Asia/Tehran",
 		SiteTitle:            "پالس",
-		DNSResolver:          "1.1.1.1:53",
+		DNSResolver:          DefaultDNSResolver,
 		CheckRetentionDays:   14,
 		MetricsRetentionDays: 30,
 		NotifyRepeatMin:      45,
@@ -189,8 +191,8 @@ func (s *Settings) ApplyEnv(telegramToken, telegramChat, cfToken, webhookURL str
 	}
 }
 
-func (s *Settings) Persist(wr writer) error {
-	return wr.SetSettings(map[string]string{
+func (s *Settings) StorageValues() map[string]string {
+	return map[string]string{
 		"timezone":                s.Timezone,
 		"public_base_url":         s.PublicBaseURL,
 		"site_title":              s.SiteTitle,
@@ -226,7 +228,7 @@ func (s *Settings) Persist(wr writer) error {
 		"vapid_public":            s.VAPIDPublic,
 		"vapid_private":           s.VAPIDPrivate,
 		"session_secret":          s.SessionSecret,
-	})
+	}
 }
 
 func defaultAgentDownloadURL() string {

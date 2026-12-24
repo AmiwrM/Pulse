@@ -16,7 +16,7 @@ const monitorColumns = `id,name,type,target,group_name,interval_sec,timeout_ms,e
 status,last_checked_at,last_latency_ms,last_error,last_status_code,ssl_expires_at,
 consecutive_fails,consecutive_oks,down_since,last_notified_at,fail_threshold,recover_threshold,
 cf_enabled,cf_account_id,cf_zone_id,cf_record_id,cf_record_name,cf_primary,cf_failover,cf_last_action,cf_last_action_at,
-created_at,updated_at`
+created_at,updated_at,source_revision`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -31,7 +31,7 @@ func scanMonitor(sc rowScanner) (model.Monitor, error) {
 		&m.Status, &m.LastCheckedAt, &m.LastLatencyMS, &m.LastError, &m.LastStatusCode, &m.SSLExpiresAt,
 		&m.ConsecutiveFails, &m.ConsecutiveOks, &m.DownSince, &m.LastNotifiedAt, &m.FailThreshold, &m.RecoverThreshold,
 		&cfEnabled, &m.CFAccountID, &m.CFZoneID, &m.CFRecordID, &m.CFRecordName, &m.CFPrimary, &m.CFFailover, &m.CFLastAction, &m.CFLastActionAt,
-		&m.CreatedAt, &m.UpdatedAt,
+		&m.CreatedAt, &m.UpdatedAt, &m.SourceRevision,
 	)
 	if err != nil {
 		return m, err
@@ -116,22 +116,26 @@ func (s *Store) CreateMonitor(m *model.Monitor) error {
 	}
 	id, _ := res.LastInsertId()
 	m.ID = id
+	m.SourceRevision = 1
 	m.Status = "unknown"
 	return nil
 }
 
 func (s *Store) UpdateMonitor(m *model.Monitor) error {
+	defer s.statusEpoch.Add(1)
 	now := nowUnix()
 	if len(m.Config) == 0 {
 		m.Config = json.RawMessage(`{}`)
 	}
-	_, err := s.db.Exec(`UPDATE monitors SET
+	err := s.db.QueryRow(`UPDATE monitors SET
+		source_revision=source_revision+(type<>? OR target<>? OR config<>? OR probe_agent_id<>? OR timeout_ms<>?),
 		name=?,type=?,target=?,group_name=?,interval_sec=?,timeout_ms=?,enabled=?,config=?,probe_agent_id=?,
 		fail_threshold=?,recover_threshold=?,cf_enabled=?,cf_account_id=?,cf_zone_id=?,cf_record_id=?,cf_record_name=?,
-		cf_primary=?,cf_failover=?,updated_at=? WHERE id=?`,
+		cf_primary=?,cf_failover=?,updated_at=? WHERE id=? RETURNING source_revision`,
+		m.Type, m.Target, string(m.Config), m.ProbeAgentID, m.Timeout,
 		m.Name, m.Type, m.Target, m.Group, m.Interval, m.Timeout, boolInt(m.Enabled), string(m.Config), m.ProbeAgentID,
 		m.FailThreshold, m.RecoverThreshold, boolInt(m.CFEnabled), m.CFAccountID, m.CFZoneID, m.CFRecordID, m.CFRecordName,
-		m.CFPrimary, m.CFFailover, now, m.ID)
+		m.CFPrimary, m.CFFailover, now, m.ID).Scan(&m.SourceRevision)
 	if err != nil {
 		return err
 	}
@@ -152,6 +156,7 @@ func (s *Store) ResetMonitorState(id int64) error {
 }
 
 func (s *Store) SetMonitorEnabled(id int64, enabled bool) error {
+	defer s.statusEpoch.Add(1)
 	var status string
 	err := s.db.QueryRow(`SELECT status FROM monitors WHERE id=?`, id).Scan(&status)
 	if err != nil {
@@ -179,6 +184,7 @@ func (s *Store) SetMonitorEnabled(id int64, enabled bool) error {
 }
 
 func (s *Store) DeleteMonitor(id int64) error {
+	defer s.statusEpoch.Add(1)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -220,10 +226,14 @@ func (s *Store) CommitCheck(m *model.Monitor, c *model.Check, openIncident, clos
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`INSERT INTO checks(monitor_id,at,ok,status,latency_ms,status_code,error,meta)
-		VALUES(?,?,?,?,?,?,?,?)`, m.ID, c.At, boolInt(c.OK), c.Status, c.LatencyMS, c.StatusCode, c.Error, string(c.Meta))
+	res, err := tx.Exec(`INSERT INTO checks(monitor_id,at,ok,status,latency_ms,status_code,error,meta,source_revision)
+		SELECT id,?,?,?,?,?,?,?,source_revision FROM monitors WHERE id=? AND source_revision=?`,
+		c.At, boolInt(c.OK), c.Status, c.LatencyMS, c.StatusCode, c.Error, string(c.Meta), m.ID, m.SourceRevision)
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("monitor source changed during check")
 	}
 	c.ID, _ = res.LastInsertId()
 
@@ -620,11 +630,25 @@ func (s *Store) AllSettings() (map[string]string, error) {
 }
 
 func (s *Store) SetSettings(values map[string]string) error {
+	return s.SavePanelSettings(values, false, false)
+}
+
+// Persist default changes and invalidate only monitors that inherit them, atomically.
+func (s *Store) SavePanelSettings(values map[string]string, dnsChanged, testURLChanged bool) error {
+	defer s.statusEpoch.Add(1)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if dnsChanged || testURLChanged {
+		_, err = tx.Exec(`UPDATE monitors SET source_revision=source_revision+1,last_checked_at=0
+			WHERE (? AND type='dns' AND probe_agent_id=0 AND trim(coalesce(json_extract(config,'$.server'),''))='')
+			OR (? AND type='proxy' AND trim(coalesce(json_extract(config,'$.test_url'),''))='')`, dnsChanged, testURLChanged)
+		if err != nil {
+			return err
+		}
+	}
 	for k, v := range values {
 		if _, err := tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
 			return err
@@ -648,6 +672,7 @@ func (s *Store) Stats() (monitors int, checks int, agentsCount int, dbBytes int6
 }
 
 func (s *Store) Cleanup(checkDays, metricDays int) {
+	defer s.statusEpoch.Add(1)
 	if checkDays > 0 {
 		cut := time.Now().AddDate(0, 0, -checkDays).Unix()
 		_, _ = s.db.Exec(`DELETE FROM checks WHERE at < ?`, cut)
@@ -656,6 +681,7 @@ func (s *Store) Cleanup(checkDays, metricDays int) {
 	if metricDays > 0 {
 		cut := time.Now().AddDate(0, 0, -metricDays).Unix()
 		_, _ = s.db.Exec(`DELETE FROM agent_metrics WHERE at < ?`, cut)
+		_, _ = s.db.Exec(`DELETE FROM status_activity WHERE end < ?`, cut)
 	}
 	_, _ = s.db.Exec(`DELETE FROM notification_log WHERE at < ?`, time.Now().AddDate(0, 0, -60).Unix())
 	_, _ = s.db.Exec(`DELETE FROM audit_log WHERE at < ?`, time.Now().AddDate(0, 0, -180).Unix())

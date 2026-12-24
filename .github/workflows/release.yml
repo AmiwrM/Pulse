@@ -56,10 +56,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          prerelease=""
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease="--prerelease"
+          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            if [[ -n "$prerelease" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease
+            fi
           else
             gh release create "$GITHUB_REF_NAME" dist/* \
               --title "Pulse $GITHUB_REF_NAME" \
-              --generate-notes
+              --generate-notes \
+              $prerelease
           fi
