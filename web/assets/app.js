@@ -1,9 +1,9 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=41';
-import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=41';
-import { renderStatusAdmin } from './status-admin.js?v=41';
+import { lineChart, sparkline } from './charts.js?v=42';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=42';
+import { renderStatusAdmin } from './status-admin.js?v=42';
 
 initI18n();
 
@@ -4308,6 +4308,290 @@ async function downloadBackup() {
 }
 
 /* end */
+
+/* ---------------------------------------------------- custom select menus */
+let activeSelectMenu = null;
+let selectMenuSerial = 0;
+const selectMenuInstances = new Set();
+function selectLabelText(select) {
+  const aria = select.getAttribute('aria-label');
+  if (aria) return aria.trim();
+  if (select.id) {
+    const forLabel = document.querySelector(`label[for="${CSS.escape(select.id)}"]`);
+    if (forLabel) return forLabel.textContent.replace(/\s+/g, ' ').trim();
+  }
+  const fieldLabel = select.closest('.field')?.querySelector(':scope > label');
+  if (fieldLabel) return fieldLabel.textContent.replace(/\s+/g, ' ').trim();
+  return select.closest('label')?.textContent.replace(/\s+/g, ' ').trim() || '';
+}
+function enhanceSelect(select) {
+  if (select.dataset.selectEnhanced || select.multiple || select.size > 1 || !select.parentNode) return;
+  select.dataset.selectEnhanced = '1';
+  const en = () => getLang() === 'en';
+  const id = `select-menu-${++selectMenuSerial}`;
+  const menu = document.createElement('div');
+  menu.className = 'select-menu';
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.setAttribute('aria-controls', `${id}-panel`);
+  const value = document.createElement('span');
+  value.className = 'select-value';
+  trigger.innerHTML = icon('chevronDown', 'select-chevron');
+  trigger.prepend(value);
+  const panel = document.createElement('div');
+  panel.className = 'select-panel';
+  panel.id = `${id}-panel`;
+  panel.setAttribute('aria-hidden', 'true');
+  panel.inert = true;
+  const list = document.createElement('div');
+  list.className = 'select-options';
+  list.setAttribute('role', 'listbox');
+  const empty = document.createElement('p');
+  empty.className = 'select-empty';
+  empty.hidden = true;
+  panel.append(list, empty);
+  select.parentNode.insertBefore(menu, select);
+  menu.append(select, trigger);
+  document.body.append(panel);
+  select.classList.add('select-native');
+  select.tabIndex = -1;
+  select.setAttribute('aria-hidden', 'true');
+  const label = selectLabelText(select);
+  let open = false;
+  let search = null;
+  let api;
+  const options = () => [...list.querySelectorAll('.select-option')];
+  const enabledOptions = () => options().filter(option => !option.disabled && !option.hidden);
+  const sync = () => {
+    const text = (select.selectedOptions?.[0]?.textContent || select.options[select.selectedIndex]?.textContent || '').trim();
+    value.textContent = text || '—';
+    trigger.disabled = select.disabled;
+    menu.classList.toggle('is-disabled', select.disabled);
+    trigger.setAttribute('aria-label', label ? `${label}: ${value.textContent}` : value.textContent);
+    for (const option of options()) option.setAttribute('aria-selected', String(Number(option.dataset.index) === select.selectedIndex));
+  };
+  const filter = () => {
+    const query = search?.value.trim().toLocaleLowerCase() || '';
+    let visible = 0;
+    for (const option of options()) {
+      const match = !query || option.querySelector('.select-option-label').textContent.toLocaleLowerCase().includes(query);
+      option.hidden = !match;
+      if (match) visible++;
+    }
+    empty.textContent = query ? (en() ? 'Nothing found.' : 'موردی پیدا نشد.') : (en() ? 'No options.' : 'گزینه‌ای وجود ندارد.');
+    empty.hidden = visible > 0;
+  };
+  const place = () => {
+    let r = trigger.getBoundingClientRect();
+    const margin = 8, gap = 6;
+    if (r.bottom < 0 || r.top > innerHeight) r = { left: margin, right: innerWidth - margin, top: margin, bottom: margin };
+    const width = Math.min(Math.max(r.width, 220), 420, innerWidth - margin * 2);
+    const rtl = getComputedStyle(trigger).direction === 'rtl';
+    const left = Math.max(margin, Math.min(innerWidth - width - margin, rtl ? r.right - width : r.left));
+    const below = innerHeight - r.bottom - gap - margin;
+    const above = r.top - gap - margin;
+    panel.style.width = `${width}px`;
+    panel.style.left = `${left}px`;
+    panel.style.maxHeight = 'none';
+    const natural = panel.scrollHeight;
+    const top = below < natural && above > below;
+    panel.dataset.placement = top ? 'top' : 'bottom';
+    panel.style.top = top ? 'auto' : `${r.bottom + gap}px`;
+    panel.style.bottom = top ? `${innerHeight - r.top + gap}px` : 'auto';
+    panel.style.maxHeight = `${Math.max(140, Math.min(top ? above : below, natural))}px`;
+  };
+  const build = () => {
+    panel.querySelector('.select-search')?.remove();
+    list.replaceChildren();
+    search = null;
+    if (select.options.length > 5) {
+      const box = document.createElement('div');
+      box.className = 'select-search';
+      const glyph = document.createElement('span');
+      glyph.setAttribute('aria-hidden', 'true');
+      glyph.innerHTML = icon('search');
+      search = document.createElement('input');
+      search.type = 'search';
+      search.autocomplete = 'off';
+      search.spellcheck = false;
+      search.placeholder = en() ? 'Search…' : 'جستجو…';
+      search.setAttribute('aria-label', en() ? 'Search options' : 'جستجوی گزینه‌ها');
+      search.addEventListener('input', filter);
+      search.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+        else if (e.key === 'Enter') { e.preventDefault(); enabledOptions()[0]?.click(); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); enabledOptions()[0]?.focus(); }
+      });
+      box.append(glyph, search);
+      panel.prepend(box);
+    }
+    for (const [index, source] of [...select.options].entries()) {
+      if (source.hidden) continue;
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'select-option';
+      option.setAttribute('role', 'option');
+      option.dataset.index = String(index);
+      option.disabled = source.disabled;
+      option.setAttribute('aria-selected', String(index === select.selectedIndex));
+      const text = document.createElement('span');
+      text.className = 'select-option-label';
+      text.textContent = (source.textContent || source.label || '').trim();
+      const mark = document.createElement('span');
+      mark.className = 'select-check';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.innerHTML = icon('check');
+      option.append(text, mark);
+      option.addEventListener('click', () => choose(index));
+      option.addEventListener('keydown', onOptionKey);
+      list.append(option);
+    }
+    filter();
+  };
+  const reveal = option => {
+    if (!option) return;
+    const lr = list.getBoundingClientRect(), r = option.getBoundingClientRect();
+    if (r.top < lr.top) list.scrollTop -= lr.top - r.top;
+    else if (r.bottom > lr.bottom) list.scrollTop += r.bottom - lr.bottom;
+  };
+  const focusOption = (step, edge) => {
+    const visible = enabledOptions();
+    if (!visible.length) return;
+    const at = visible.indexOf(document.activeElement);
+    let next;
+    if (edge === 'first') next = visible[0];
+    else if (edge === 'last') next = visible[visible.length - 1];
+    else if (at >= 0) next = visible[(at + step + visible.length) % visible.length];
+    else {
+      const selected = visible.findIndex(option => option.getAttribute('aria-selected') === 'true');
+      next = visible[selected >= 0 ? selected : (step > 0 ? 0 : visible.length - 1)];
+    }
+    next.focus({ preventScroll: true });
+    reveal(next);
+  };
+  const onOptionKey = e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); focusOption(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); focusOption(-1); }
+    else if (e.key === 'Home') { e.preventDefault(); focusOption(0, 'first'); }
+    else if (e.key === 'End') { e.preventDefault(); focusOption(0, 'last'); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === 'Tab') close();
+  };
+  const choose = index => {
+    if (select.selectedIndex !== index) {
+      select.selectedIndex = index;
+      sync();
+      close();
+      trigger.focus({ preventScroll: true });
+      select.dispatchEvent(new Event('input', { bubbles: true }));
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      close(true);
+    }
+  };
+  const openMenu = mode => {
+    if (select.disabled) return;
+    if (activeSelectMenu && activeSelectMenu !== api) activeSelectMenu.close();
+    open = true;
+    activeSelectMenu = api;
+    build();
+    sync();
+    place();
+    menu.classList.add('is-open');
+    panel.classList.add('is-open');
+    trigger.setAttribute('aria-expanded', 'true');
+    panel.inert = false;
+    panel.setAttribute('aria-hidden', 'false');
+    requestAnimationFrame(() => {
+      if (!open) return;
+      const selected = options().find(option => option.getAttribute('aria-selected') === 'true' && !option.disabled);
+      reveal(selected);
+      if (mode === 'first' || mode === 'last') focusOption(0, mode);
+      else if (mode === 'selected') selected?.focus({ preventScroll: true });
+    });
+  };
+  const close = (focusTrigger = false) => {
+    if (!open) return;
+    open = false;
+    if (activeSelectMenu === api) activeSelectMenu = null;
+    menu.classList.remove('is-open');
+    panel.classList.remove('is-open');
+    trigger.setAttribute('aria-expanded', 'false');
+    panel.inert = true;
+    panel.setAttribute('aria-hidden', 'true');
+    if (focusTrigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+  };
+  api = {
+    close, menu, panel,
+    contains: target => menu.contains(target) || panel.contains(target),
+    reposition: fromScroll => {
+      if (!open) return;
+      if (fromScroll) {
+        const r = trigger.getBoundingClientRect();
+        if (r.bottom < 0 || r.top > innerHeight) return close();
+      }
+      place();
+    },
+    dispose: () => { close(); panel.remove(); selectMenuInstances.delete(api); },
+  };
+  selectMenuInstances.add(api);
+  trigger.addEventListener('click', e => {
+    e.preventDefault();
+    if (open) close();
+    else openMenu(e.detail === 0 ? 'selected' : null);
+  });
+  trigger.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) openMenu('selected');
+      else focusOption(e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      if (!open) openMenu(e.key === 'Home' ? 'first' : 'last');
+      else focusOption(0, e.key === 'Home' ? 'first' : 'last');
+    } else if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      close();
+    }
+  });
+  const onFocusOut = e => {
+    if (open && e.relatedTarget && !menu.contains(e.relatedTarget) && !panel.contains(e.relatedTarget)) close();
+  };
+  menu.addEventListener('focusout', onFocusOut);
+  panel.addEventListener('focusout', onFocusOut);
+  new MutationObserver(() => {
+    sync();
+    if (open) { build(); place(); }
+  }).observe(select, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['disabled'] });
+  select.addEventListener('change', sync);
+  sync();
+}
+function installSelectMenus() {
+  const scan = root => {
+    if (root.matches?.('select.select:not([data-select-enhanced])')) enhanceSelect(root);
+    root.querySelectorAll?.('select.select:not([data-select-enhanced])').forEach(enhanceSelect);
+  };
+  scan(document);
+  const prune = () => {
+    for (const instance of [...selectMenuInstances]) if (!instance.menu.isConnected) instance.dispose();
+  };
+  new MutationObserver(records => {
+    prune();
+    for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) scan(node);
+  }).observe(document.body, { childList: true, subtree: true });
+  const dismiss = e => {
+    if (activeSelectMenu && !activeSelectMenu.contains(e.target)) activeSelectMenu.close();
+  };
+  document.addEventListener('pointerdown', dismiss, true);
+  window.addEventListener('resize', () => activeSelectMenu?.reposition());
+  window.addEventListener('scroll', e => {
+    if (activeSelectMenu && !activeSelectMenu.panel.contains(e.target)) activeSelectMenu.reposition(true);
+  }, true);
+}
+installSelectMenus();
 
 /* boot */
 init().catch((e) => {

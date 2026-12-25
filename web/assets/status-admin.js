@@ -76,9 +76,9 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
   const field = (label,name,value='',attrs='required maxlength="120"') =>
     `<label class="field">${esc(label)}<input class="input" name="${name}" value="${esc(value)}" ${attrs}></label>`;
   function select(label,name,choices,value,empty='') {
-    return `<label class="field">${label}<select class="select" name="${name}" ${empty?'':'required'}>
+    return `<div class="field"><label>${label}</label><select class="select" name="${name}" ${empty?'':'required'}>
       <option value="">${empty || t('انتخاب کنید','Select')}</option>
-      ${Array.from(choices,([key,name])=>`<option value="${esc(key)}" ${String(value)===key?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`;
+      ${Array.from(choices,([key,name])=>`<option value="${esc(key)}" ${String(value)===key?'selected':''}>${esc(name)}</option>`).join('')}</select></div>`;
   }
   const check = (name,label,checked,required=false) =>
     `<label class="check-row"><input type="checkbox" name="${name}" ${checked?'checked':''} ${required?'required':''}>${label}</label>`;
@@ -157,7 +157,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
           <span class="sp-ms-badge" data-ms-badge aria-live="polite"></span>
           <button type="button" class="sp-ms-toggle" data-ms-toggle aria-expanded="false" aria-label="${t('باز کردن فهرست ایجنت‌ها','Open agent list')}" aria-haspopup="listbox">${icon('chevronDown')}</button>
         </div>
-        <div class="sp-ms-panel" data-ms-panel aria-hidden="true" hidden inert>
+        <div class="sp-ms-panel" data-ms-panel aria-hidden="true" inert>
           <div class="sp-ms-options" role="listbox" aria-multiselectable="true" aria-label="${t('ایجنت‌های ترافیک کل','Total traffic agents')}">
             ${entries.map(([id,name])=>`<button type="button" class="sp-ms-option${selected.has(String(id))?' is-selected':''}" role="option" data-ms-option data-id="${esc(id)}" aria-selected="${selected.has(String(id))}">
               <span class="sp-ms-mark" aria-hidden="true">${icon('plus')}${icon('check')}</span>
@@ -213,7 +213,6 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     const toggle = ms.querySelector('[data-ms-toggle]');
     const panel = ms.querySelector('[data-ms-panel]');
     ms.classList.toggle('is-open', open);
-    panel.hidden = !open;
     if (!open) {
       ms.querySelector('[data-ms-search]').value = '';
       filterMultiselect(ms);
@@ -238,7 +237,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
           <span class="sp-picker-chevron" aria-hidden="true">${icon('chevronDown')}</span>
         </button>
         <input type="hidden" name="source" value="${esc(key)}">
-        <div class="sp-picker-panel" data-picker-panel aria-hidden="true" hidden inert>
+        <div class="sp-picker-panel" data-picker-panel aria-hidden="true" inert>
           <div class="sp-picker-search"><span aria-hidden="true">${icon('search')}</span><input type="search" data-picker-search placeholder="${t('جستجو…','Search…')}" aria-label="${t('جستجو در فهرست','Search list')}" autocomplete="off" spellcheck="false"></div>
           <div class="sp-picker-list" data-picker-list role="listbox">${pickerOptions(history, selected)}</div>
           <p class="sp-picker-empty" data-picker-empty hidden>${t('موردی پیدا نشد.','Nothing found.')}</p>
@@ -277,7 +276,6 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     panel.setAttribute('aria-hidden', String(!open));
     panel.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    panel.hidden = !open;
     if (!open) {
       picker.classList.remove('is-filtering');
       picker.querySelector('[data-picker-search]').value = '';

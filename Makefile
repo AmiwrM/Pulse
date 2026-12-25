@@ -1,5 +1,5 @@
 GO ?= go
-VERSION ?= 1.12.0-beta.5
+VERSION ?= 1.12.0-beta.6
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build run test fmt vet tidy linux release clean docker installer-check
