@@ -603,7 +603,7 @@ function initMap(data) {
       canvas.style.transform = transform;
     }, 120);
   }, {passive:false});
-  const DWELL_MS = 3000;
+  const DWELL_MS = 500;
   const nodeFrom = target => target?.closest?.('[data-node]');
   const cancelDwell = () => {
     if (rt.dwellTimer) clearTimeout(rt.dwellTimer);
