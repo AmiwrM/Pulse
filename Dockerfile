@@ -2,7 +2,7 @@
 FROM golang:1.26-alpine AS build
 
 ARG GOPROXY=https://proxy.golang.org,direct
-ARG VERSION=1.12.0-beta.2
+ARG VERSION=1.12.0-beta.3
 ENV CGO_ENABLED=0 GOPROXY=${GOPROXY}
 
 WORKDIR /src

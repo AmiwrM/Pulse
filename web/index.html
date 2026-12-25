@@ -13,30 +13,20 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=2">
   <link rel="preload" href="/fonts/Vazirmatn-Variable.woff2" as="font" type="font/woff2" crossorigin>
-  <script src="/assets/lang-boot.js?v=38"></script>
-  <link rel="stylesheet" href="/assets/app.css?v=38">
+  <script src="/assets/lang-boot.js?v=39"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=39">
 </head>
 <body>
-  <div class="bg-fx" aria-hidden="true">
-    <div class="orb orb-a"></div>
-    <div class="orb orb-b"></div>
-    <div class="orb orb-c"></div>
-    <div class="grid-layer"></div>
-    <div class="noise"></div>
-  </div>
-
   <div id="boot" class="boot">
-    <div class="boot-mark">
-      <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
-      <svg viewBox="0 0 48 48" class="logo-svg" aria-hidden="true">
-        <defs><linearGradient id="lgBoot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
-        <rect x="6" y="6" width="36" height="36" rx="12" fill="url(#lgBoot)"/>
-        <path d="M11 25h6l3.2-8 5.4 16 3.4-9h8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
+    <svg class="boot-logo" viewBox="0 0 48 48" aria-hidden="true">
+      <rect class="brand-bg" x="5" y="5" width="38" height="38" rx="11"/>
+      <path class="brand-line" d="M10 25h6l3.2-8 5.4 16 3.4-9h8"/>
+    </svg>
+    <div class="boot-title">پالس</div>
+    <div class="boot-progress">
+      <span class="ui-spinner" role="status" aria-label="در حال بارگذاری"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="spinner-track" cx="12" cy="12" r="9"/><path class="spinner-arc" d="M12 3a9 9 0 0 1 9 9"/></svg></span>
+      <span class="boot-sub">در حال برقراری ارتباط امن…</span>
     </div>
-    <div class="boot-title">پـالـس</div>
-    <div class="boot-sub">در حال برقراری ارتباط امن…</div>
-    <div class="boot-bar"><span></span></div>
   </div>
 
   <div id="auth-root" class="auth-root hidden"></div>
@@ -46,11 +36,9 @@
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#/dashboard" aria-label="پالس">
         <span class="brand-mark">
-          <span class="ring r1"></span>
           <svg viewBox="0 0 48 48" aria-hidden="true">
-            <defs><linearGradient id="lgSide" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
-            <rect x="5" y="5" width="38" height="38" rx="13" fill="url(#lgSide)"/>
-            <path d="M10 25h6l3.2-8 5.4 16 3.4-9h8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect class="brand-bg" x="5" y="5" width="38" height="38" rx="11"/>
+            <path class="brand-line" d="M10 25h6l3.2-8 5.4 16 3.4-9h8"/>
           </svg>
         </span>
         <span class="brand-text"><b>پالس</b><small>Pulse Monitor</small></span>
@@ -61,7 +49,7 @@
         <div class="nav-label">مرکز فرمان</div>
         <a class="nav-item" data-route="dashboard" href="#/dashboard">
           <span class="ni"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></span>
-          <span>داشبورد</span><span class="nav-glow"></span>
+          <span>داشبورد</span>
         </a>
         <a class="nav-item" data-route="monitors" href="#/monitors">
           <span class="ni"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.2-6 4 12 2.6-6H21"/></svg></span>
@@ -168,6 +156,6 @@
   <div id="modal-root" class="modal-root"></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
-  <script type="module" src="/assets/app.js?v=38"></script>
+  <script type="module" src="/assets/app.js?v=39"></script>
 </body>
 </html>

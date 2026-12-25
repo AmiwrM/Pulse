@@ -31,6 +31,9 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
   const preview = t('پیش‌نمایش','Preview');
   const button = (action, label, cls='', glyph='') =>
     `<button type="button" class="btn ${cls}" data-sp="${action}">${glyph?icon(glyph):''}${label}</button>`;
+  const iconButton = (action, label, cls='', glyph='') =>
+    `<button type="button" class="btn ${cls}" data-sp="${action}" title="${esc(label)}" aria-label="${esc(label)}">${glyph?icon(glyph):''}</button>`;
+  let rowSeq = 0;
   const title = (heading, description) => `<div><h2><span class="dot-mark"></span>${heading}</h2><p>${description}</p></div>`;
   const publicURL = p => `${location.origin}/status/${p.slug}`;
   const unavailable = p => (p.layout.items||[]).some(row=>!options.has(sourceKey(row))) ||
@@ -196,41 +199,116 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', open ? t('بستن فهرست ایجنت‌ها','Collapse agent list') : t('باز کردن فهرست ایجنت‌ها','Open agent list'));
   }
+  const agentName = id => sources.agents[id] || t('ایجنت حذف‌شده','Removed agent');
+  const nodeDisplayName = id => names?.[id] || agentName(id);
+  function routeText(viaName, destName) {
+    return viaName ? `${viaName} ${t('به','to')} ${destName}` : `${t('مستقیم به','Direct to')} ${destName}`;
+  }
+  function initialRouteSummary(row, history) {
+    if (history) {
+      const key = sourceKey(row);
+      return histories.get(key) || t('منبع انتخاب نشده','No source selected');
+    }
+    if (!row.destination_id) return t('بدون مقصد','No destination');
+    return routeText(row.via_id ? nodeDisplayName(row.via_id) : '', nodeDisplayName(row.destination_id));
+  }
   function rowHTML(row,history) {
     const key = sourceKey(row), choices = history?histories:options;
     const missing = (key && !choices.has(key)) || [row.via_id,row.destination_id].some(id=>id && !sources.agents[id]);
-    return `<div class="sp-row">
-      <div class="sp-line"><div class="sp-actions">
-        ${button('up',t('بالاتر','Up'),'btn-sm sp-up','chevronDown')}
-        ${button('down',t('پایین‌تر','Down'),'btn-sm','chevronDown')}
-        ${button('remove',remove,'btn-sm btn-danger','trash')}</div>
-        ${missing?`<span class="sp-warning">${review}</span>`:''}
+    const bodyId = `sp-card-body-${++rowSeq}`;
+    const color = normalizeColor(row.color);
+    const title = row.label || (history ? t('سابقه جدید','New history') : t('سرویس جدید','New service'));
+    return `<div class="sp-row sp-card">
+      <div class="sp-card-head">
+        <button type="button" class="sp-card-toggle" data-sp-toggle aria-expanded="false" aria-controls="${bodyId}">
+          <span class="sp-row-dot${color?'':' is-empty'}" data-row-dot style="--dot:${color || 'transparent'}" aria-hidden="true"></span>
+          <span class="sp-card-headline"><b data-row-title>${esc(title)}</b><small data-row-route>${esc(initialRouteSummary(row,history))}</small></span>
+          <span class="sp-card-chevron" aria-hidden="true">${icon('chevronDown')}</span>
+        </button>
+        <div class="sp-card-actions">
+          ${iconButton('up',t('انتقال به بالا','Move up'),'btn-sm btn-icon sp-up','chevronDown')}
+          ${iconButton('down',t('انتقال به پایین','Move down'),'btn-sm btn-icon','chevronDown')}
+          ${iconButton('remove',remove,'btn-sm btn-icon btn-danger','trash')}
+        </div>
       </div>
-      <div class="sp-grid">
-        ${select(history?t('مانیتور یا ایجنت','Monitor or agent'):t('مانیتور یا کانفیگ','Monitor or configuration'),'source',choices,key)}
-        ${field(t('نام عمومی','Public name'),'label',row.label)}
-        ${field(t('گروه (اختیاری)','Group (optional)'),'group',row.group,'maxlength="120"')}
-        ${field(t('تگ‌های عمومی (حداکثر ۳ تگ، هرکدام ۱۲ نویسه)','Public tags (up to 3, 12 characters each)'),'tags',row.tags?.join(', '),'maxlength="80" placeholder="EU, Core"')}
-        ${colorField('color', history?t('رنگ سابقه (اختیاری)','History color (optional)'):t('رنگ سرویس (اختیاری)','Service color (optional)'),row.color)}
+      ${missing?`<p class="sp-warning sp-card-warning">${review}</p>`:''}
+      <div class="sp-card-body" id="${bodyId}" hidden>
+        <div class="sp-card-section">
+          <div class="sp-card-section-title">${history?t('منبع سابقه','History source'):t('سرویس','Service')}</div>
+          <div class="sp-grid">
+            ${select(history?t('مانیتور یا ایجنت','Monitor or agent'):t('مانیتور یا کانفیگ','Monitor or configuration'),'source',choices,key)}
+            ${field(t('نام عمومی','Public name'),'label',row.label,`required maxlength="120" placeholder="${esc(t('مثلاً آلمان ۰۱','e.g. Germany 01'))}"`)}
+            ${field(t('گروه (اختیاری)','Group (optional)'),'group',row.group,'maxlength="120"')}
+            ${field(t('تگ‌های عمومی (حداکثر ۳ تگ، هرکدام ۱۲ نویسه)','Public tags (up to 3, 12 characters each)'),'tags',row.tags?.join(', '),'maxlength="80" placeholder="EU, Core"')}
+          </div>
+          ${history?`<div class="sp-consent">${proxyConsent(key,row.whole_proxy)}</div>`:''}
+        </div>
+        ${!history?`<div class="sp-card-section">
+          <div class="sp-card-section-title">${t('مسیر و مقصد','Route and destination')}</div>
+          <div class="sp-grid">
+            ${select(t('ایجنت مقصد','Destination agent'),'destination_id',agents,row.destination_id,t('بدون مسیر','No route'))}
+            ${select(t('ایجنت میانی','Intermediate agent'),'via_id',agents,row.via_id,t('مستقیم','Direct'))}
+            ${switchField('show_latency',t('نمایش تأخیر این سرویس','Show this service’s latency'),row.show_latency)}
+          </div>
+        </div>`:''}
+        <div class="sp-card-section sp-card-colors">
+          <div class="sp-card-section-title">${history?t('رنگ سابقه','History color'):t('رنگ بخش‌ها','Section colors')}</div>
+          <div class="sp-grid sp-colors">
+            ${colorField('color', history?t('رنگ سابقه (اختیاری)','History color (optional)'):t('رنگ سرویس (اختیاری)','Service color (optional)'),row.color)}
+            ${!history?colorField('via_color',t('رنگ مسیر (اختیاری)','Route color (optional)'),rowColor(row,'via_color')):''}
+            ${!history?colorField('destination_color',t('رنگ مقصد (اختیاری)','Destination color (optional)'),rowColor(row,'destination_color')):''}
+          </div>
+        </div>
       </div>
-      ${history?`<div class="sp-consent">${proxyConsent(key,row.whole_proxy)}</div>`:`<div class="sp-grid">
-        ${select(t('ایجنت مقصد','Destination agent'),'destination_id',agents,row.destination_id,t('بدون مسیر','No route'))}
-        ${select(t('ایجنت میانی','Intermediate agent'),'via_id',agents,row.via_id,t('مستقیم','Direct'))}
-        ${switchField('show_latency',t('نمایش تأخیر این سرویس','Show this service’s latency'),row.show_latency)}
-      </div>
-      <div class="sp-grid sp-colors">
-        ${colorField('via_color',t('رنگ مسیر (اختیاری)','Route color (optional)'),rowColor(row,'via_color'))}
-        ${colorField('destination_color',t('رنگ مقصد (اختیاری)','Destination color (optional)'),rowColor(row,'destination_color'))}
-      </div>`}
     </div>`;
+  }
+  function liveRouteSummary(row, history) {
+    if (history) {
+      const option = control(row,'source')?.selectedOptions?.[0];
+      return option && option.value ? option.textContent : t('منبع انتخاب نشده','No source selected');
+    }
+    const dest = control(row,'destination_id');
+    const via = control(row,'via_id');
+    if (!dest?.value) return t('بدون مقصد','No destination');
+    return routeText(via?.value ? nodeDisplayName(via.value) : '', nodeDisplayName(dest.value));
+  }
+  function syncRowSummary(row) {
+    const history = !!row.closest('#sp-history');
+    const title = control(row,'label')?.value.trim() || (history ? t('سابقه جدید','New history') : t('سرویس جدید','New service'));
+    const titleEl = row.querySelector('[data-row-title]');
+    if (titleEl) titleEl.textContent = title;
+    const routeEl = row.querySelector('[data-row-route]');
+    if (routeEl) routeEl.textContent = liveRouteSummary(row, history);
+    const color = normalizeColor(control(row,'color')?.value.trim());
+    const dot = row.querySelector('[data-row-dot]');
+    if (dot) {
+      dot.classList.toggle('is-empty', !color);
+      dot.style.setProperty('--dot', color || 'transparent');
+    }
   }
 
   let page, names;
   function syncNodes() {
     const container = ui.querySelector('.sp-names');
+    if (!container) return;
     for (const el of container.querySelectorAll('input')) names[el.name]=el.value;
-    const ids = new Set([...ui.querySelectorAll('[name=destination_id],[name=via_id]')].map(el=>el.value).filter(Boolean));
-    container.innerHTML = [...ids].map(id=>field(`${t('نام عمومی نود','Public node name')} · ${sources.agents[id]}`,id,names[id])).join('');
+    const roles = new Map();
+    for (const row of ui.querySelectorAll('#sp-services .sp-row')) {
+      for (const [name, label] of [['via_id',t('مسیر','Route')],['destination_id',t('مقصد','Destination')]]) {
+        const id = control(row,name)?.value;
+        if (!id) continue;
+        if (!roles.has(id)) roles.set(id, new Set());
+        roles.get(id).add(label);
+      }
+    }
+    if (!roles.size) {
+      container.innerHTML = `<p class="sp-empty">${t('پس از انتخاب مقصد یا مسیر برای سرویس‌ها، نام عمومی نودها اینجا نمایش داده می‌شود.','Public node names appear here once a service has a destination or route.')}</p>`;
+      return;
+    }
+    container.innerHTML = [...roles].map(([id,set]) => `<label class="field sp-node-field">
+      <span class="sp-node-head"><b>${esc(sources.agents[id] || id)}</b><span class="sp-node-roles">${esc([...set].join(' · '))}</span></span>
+      <input class="input" name="${esc(id)}" value="${esc(names[id]||'')}" required maxlength="120" placeholder="${esc(t('نام نمایشی نود','Node display name'))}">
+    </label>`).join('');
   }
   function editor(p) {
     page = p;
@@ -267,16 +345,18 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         </div>
         ${switchField('show_destination_rates',t('نمایش سرعت دریافت و ارسال کنار مقصدها','Show receive and send rates beside destinations'),layout.show_destination_rates)}
       </section>
-      <section class="panel panel-pad sp-group">
-        <div class="sp-line"><h3>${groupTitle(false)}</h3>${addButton(false)}</div>
-        <p>${t('برای هر کانفیگ یک ردیف بسازید. فقط کانفیگ‌های قابل تشخیص در آخرین تست در فهرست می‌آیند. برای مسیر تونلی هر دو ایجنت را انتخاب کنید.','Add one row per configuration. Only distinct configurations from the latest check are listed. For a tunnel, select both agents.')}</p>
-        <div class="sp-group" id="sp-services">${(layout.items||[]).map(row=>rowHTML(row,false)).join('')}</div>
-        <div class="sp-grid sp-names"></div>
+      <section class="panel panel-pad sp-group sp-services-panel">
+        <div class="sp-line"><div><h3>${groupTitle(false)}</h3><p>${t('برای هر کانفیگ یک ردیف بسازید. ردیف‌ها را برای ویرایش باز کنید؛ فقط کانفیگ‌های قابل تشخیص در آخرین تست در فهرست می‌آیند. برای مسیر تونلی هر دو ایجنت را انتخاب کنید.','Add one row per configuration. Open a row to edit it; only distinct configurations from the latest check are listed. For a tunnel, select both agents.')}</p></div>${addButton(false)}</div>
+        <div class="sp-stack" id="sp-services">${(layout.items||[]).map(row=>rowHTML(row,false)).join('')}</div>
       </section>
-      <section class="panel panel-pad sp-group">
-        <div class="sp-line"><h3>${groupTitle(true)}</h3>${addButton(true)}</div>
+      <section class="panel panel-pad sp-group sp-nodes-panel">
+        <div class="sp-line"><div><h3>${t('نام‌های عمومی نودها','Public node names')}</h3><p>${t('این نام‌ها به‌جای نام داخلی ایجنت‌ها روی نقشه و صفحهٔ عمومی نمایش داده می‌شوند. نام هر ایجنت بین همهٔ مسیرهایی که از آن استفاده می‌کنند مشترک است.','These names appear on the map and public page instead of internal agent names. Each agent shares one public name across every route that uses it.')}</p></div></div>
+        <div class="sp-names sp-nodes-grid"></div>
+      </section>
+      <section class="panel panel-pad sp-group sp-history-panel">
+        <div class="sp-line"><div><h3>${groupTitle(true)}</h3><p>${t('بازه‌های نمایش را به ساعت وارد کنید و ردیف‌های سابقه را برای ویرایش باز کنید.','Set display periods in hours and open history rows to edit them.')}</p></div>${addButton(true)}</div>
         ${field(t('بازه‌ها به ساعت، با ویرگول جدا کنید (۲۴، ۱۶۸، ۷۲۰)','Periods in hours, separated by commas (24, 168, 720)'),'hours',(layout.hours||[24,168,720]).join(', '),'dir="ltr" maxlength="96"')}
-        <div class="sp-group" id="sp-history">${(layout.history||[]).map(row=>rowHTML(row,true)).join('')}</div>
+        <div class="sp-stack" id="sp-history">${(layout.history||[]).map(row=>rowHTML(row,true)).join('')}</div>
       </section>
       <div class="sp-actions"><button class="btn btn-primary" type="submit">${p.published?t('ذخیره و انتشار','Save and publish'):t('ذخیرهٔ پیش‌نویس','Save draft')}</button>
         ${button('cancel',t('انصراف','Cancel'))}</div>
@@ -366,8 +446,17 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       if (!row) return;
       const input = control(row, colorField.dataset.colorField);
       if (e.target.type === 'color') input.value = e.target.value;
-      if (e.target === input || e.target.type === 'color') syncColorField(colorField, row);
+      if (e.target === input || e.target.type === 'color') {
+        syncColorField(colorField, row);
+        syncRowSummary(row);
+      }
       return;
+    }
+    const row = e.target.closest('.sp-row');
+    if (row && ['label','color','via_color','destination_color'].includes(e.target.name)) syncRowSummary(row);
+    if (e.target.closest('.sp-names')) {
+      names[e.target.name] = e.target.value;
+      for (const serviceRow of ui.querySelectorAll('#sp-services .sp-row')) syncRowSummary(serviceRow);
     }
   };
   ui.onchange = e => {
@@ -378,14 +467,19 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       const input = control(row, colorField.dataset.colorField);
       if (e.target.type === 'color') input.value = e.target.value;
       syncColorField(colorField, row);
+      syncRowSummary(row);
       return;
     }
     if (e.target.name==='source') {
-      row.querySelector('.sp-warning')?.remove();
+      row.querySelector('.sp-card-warning')?.remove();
       const consent = row.querySelector('.sp-consent');
       if (consent) consent.innerHTML = proxyConsent(e.target.value,false);
+      syncRowSummary(row);
     }
-    if (['via_id','destination_id'].includes(e.target.name)) syncNodes();
+    if (['via_id','destination_id'].includes(e.target.name)) {
+      syncNodes();
+      syncRowSummary(row);
+    }
   };
   ui.onfocusin = e => {
     const multiselect = e.target.closest('[data-multiselect]');
@@ -453,12 +547,23 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       }
       return;
     }
+    const toggle = e.target.closest('[data-sp-toggle]');
+    if (toggle) {
+      const row = toggle.closest('.sp-row');
+      const body = row.querySelector('.sp-card-body');
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(open));
+      body.hidden = !open;
+      row.classList.toggle('is-open', open);
+      return;
+    }
     const colorSet = e.target.closest('[data-color-set]');
     if (colorSet) {
       const field = colorSet.closest('.sp-color-field');
       const row = colorSet.closest('.sp-row');
       control(row, field.dataset.colorField).value = colorSet.dataset.colorSet;
       syncColorField(field, row);
+      syncRowSummary(row);
       return;
     }
     const clearColor = e.target.closest('[data-color-clear]');
@@ -468,6 +573,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       const input = control(row, field.dataset.colorField);
       input.value = '';
       syncColorField(field, row);
+      syncRowSummary(row);
       input.focus({preventScroll:true});
       return;
     }
@@ -487,12 +593,20 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         const history = action==='add-history';
         const container = ui.querySelector(history?'#sp-history':'#sp-services');
         container.insertAdjacentHTML('beforeend',rowHTML({},history));
-        control(container.lastElementChild,'source').focus();
+        const added = container.lastElementChild;
+        const toggle = added.querySelector('[data-sp-toggle]');
+        if (toggle) toggle.setAttribute('aria-expanded','true');
+        added.querySelector('.sp-card-body').hidden = false;
+        added.classList.add('is-open');
+        syncRowSummary(added);
+        syncNodes();
+        control(added,'source').focus();
+        added.scrollIntoView({block:'nearest'});
         break;
       }
       case 'remove': row.remove(); syncNodes(); break;
-      case 'up': row.previousElementSibling?.before(row); trigger.focus(); break;
-      case 'down': row.nextElementSibling?.after(row); trigger.focus(); break;
+      case 'up': row.previousElementSibling?.before(row); syncNodes(); trigger.focus(); break;
+      case 'down': row.nextElementSibling?.after(row); syncNodes(); trigger.focus(); break;
     }
   };
   list();

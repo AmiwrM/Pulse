@@ -1,9 +1,9 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=38';
-import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=38';
-import { renderStatusAdmin } from './status-admin.js?v=38';
+import { lineChart, sparkline } from './charts.js?v=39';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=39';
+import { renderStatusAdmin } from './status-admin.js?v=39';
 
 initI18n();
 
@@ -393,7 +393,7 @@ function openDetailSkeleton(title, subtitle = '') {
     title,
     subtitle,
     size: 'lg',
-    body: `<div class="loading-grid" aria-hidden="true">${Array.from({ length: 3 }).map(() => '<div class="panel loading-card skeleton"></div>').join('')}</div>`,
+    body: `<div class="loading-state" role="status"><span class="spin" aria-hidden="true"></span><span>در حال دریافت داده…</span></div>`,
     onClose: () => { closed = true; },
   });
   return { isClosed: () => closed };
@@ -536,12 +536,12 @@ function renderAuth(mode, message = '') {
   root.innerHTML = `<div class="auth-shell">
     <div class="auth-visual">
       <div class="auth-brand">
-        <span class="brand-mark"><span class="ring r1"></span><span class="ring r2"></span><svg viewBox="0 0 48 48"><defs><linearGradient id="lgAuth" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><rect x="5" y="5" width="38" height="38" rx="13" fill="url(#lgAuth)"/><path d="M10 25h6l3.2-8 5.4 16 3.4-9h8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="brand-mark"><svg viewBox="0 0 48 48" aria-hidden="true"><rect class="brand-bg" x="5" y="5" width="38" height="38" rx="11"/><path class="brand-line" d="M10 25h6l3.2-8 5.4 16 3.4-9h8"/></svg></span>
         <div><b>پالس</b><span>PULSE MONITOR</span></div>
       </div>
       <div class="auth-pitch">
-        <h1>آرامش خاطر،<br><em>با هر ضربان.</em></h1>
-        <p>پایش لحظه‌ای سرورها، دامنه‌ها و کانفیگ‌های پروکسی؛ با اعلان‌های هوشمند و ترمیم خودکار DNS.</p>
+        <h1>پایش زیرساخت،<br><em>بدون وقفه.</em></h1>
+        <p>پایش لحظه‌ای سرورها، دامنه‌ها و کانفیگ‌های پروکسی؛ با اعلان‌های تلگرام و مرورگر و ترمیم خودکار DNS.</p>
         <div class="auth-points">
           <div class="auth-point"><span class="pico">${icon('activity')}</span> بررسی مداوم HTTP، TCP، ICMP، DNS و SSL</div>
           <div class="auth-point"><span class="pico">${icon('bell')}</span> اعلان لحظه‌ای در تلگرام و مرورگر</div>
@@ -552,7 +552,7 @@ function renderAuth(mode, message = '') {
     </div>
     <div class="auth-form-side">
       <span class="eyebrow">${icon(isSetup ? 'bolt' : 'shield')} ${isSetup ? 'راه‌اندازی اولیه' : 'ورود امن'}</span>
-      <h2>${isSetup ? 'حساب مدیریت را بسازید' : 'به مرکز فرمان خوش آمدید'}</h2>
+      <h2>${isSetup ? 'حساب مدیریت را بسازید' : 'ورود به مرکز فرمان'}</h2>
       <p>${isSetup ? 'برای شروع، یک حساب مدیر با رمز عبور قوی بسازید.' : 'برای مشاهده وضعیت زیرساخت وارد شوید.'}</p>
       ${isSetup ? `<div class="setup-note">${icon('shield')} این حساب فقط روی سرور شما ذخیره می‌شود. یک رمز عبور قوی انتخاب کنید و دسترسی پنل را با HTTPS محدود کنید.</div>` : ''}
       <form class="auth-form" data-form="${isSetup ? 'setup' : 'login'}" novalidate>
@@ -1281,9 +1281,8 @@ function renderDashboard() {
       <div class="overview-gauge">
         <div class="gauge-big">
           <svg viewBox="0 0 176 176">
-            <defs><linearGradient id="gaugeGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hasDown ? '#fb7185' : hasIssues ? '#fb923c' : '#38bdf8'}"/><stop offset="1" stop-color="${hasDown ? '#f97316' : '#8b5cf6'}"/></linearGradient></defs>
             <circle class="track" cx="88" cy="88" r="74"/>
-            <circle class="bar" cx="88" cy="88" r="74" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>
+            <circle class="bar" cx="88" cy="88" r="74" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" style="stroke:${hasDown ? 'var(--red)' : hasIssues ? 'var(--orange)' : 'var(--accent)'}"/>
           </svg>
           <div class="gauge-center"><b>${trend.length || monitors.length ? num(gaugePct, 1) : '—'}<small>٪</small></b><span>آپتایم 24 ساعته</span></div>
         </div>
