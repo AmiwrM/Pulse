@@ -312,3 +312,82 @@ func TestStatusSummary(t *testing.T) {
 		t.Fatal("resumed monitor reused pre-pause result", snap, err)
 	}
 }
+
+func TestStatusLiveCacheSharedAcrossPeriods(t *testing.T) {
+	a, ag, _ := newLinkTestApp(t)
+	if err := a.db.RecordAgentReport(ag.ID, model.AgentReport{NetRx: 1200}); err != nil {
+		t.Fatal(err)
+	}
+	p := &model.StatusPage{ID: 9, Revision: 1, Layout: model.StatusLayout{TrafficAgentIDs: []int64{ag.ID}, Hours: []int{24, 168}}}
+	now := nowUnix()
+	first, err := a.statusSnapshot(p, 24, now)
+	if err != nil || first.Bandwidth == nil || first.Bandwidth.Rates == nil {
+		t.Fatal(first, err)
+	}
+	if err := a.db.RecordAgentReport(ag.ID, model.AgentReport{NetRx: 9999}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := a.statusSnapshot(p, 168, now+1)
+	if err != nil || second.Bandwidth == nil || second.Bandwidth.Rates == nil {
+		t.Fatal(second, err)
+	}
+	if *second.Bandwidth.Rates != *first.Bandwidth.Rates {
+		t.Fatalf("period change recomputed live bandwidth: %+v != %+v", second.Bandwidth.Rates, first.Bandwidth.Rates)
+	}
+}
+
+func TestStatusSharedPathsAndTrafficSplit(t *testing.T) {
+	a, dest, _ := newLinkTestApp(t)
+	via, _, err := a.db.CreateAgent("via")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, rate := range map[int64]float64{via.ID: 500e3, dest.ID: 2e6} {
+		if err := a.db.RecordAgentReport(id, model.AgentReport{NetRx: rate}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := model.Monitor{Name: "Site", Type: "http", Enabled: true}
+	if err := a.db.CreateMonitor(&m); err != nil {
+		t.Fatal(err)
+	}
+	str := func(s string) *string { return &s }
+	layout := model.StatusLayout{
+		Nodes: map[int64]string{via.ID: "Route", dest.ID: "Dest"},
+		Items: []model.StatusItem{
+			{Label: "Direct", MonitorID: m.ID, SourceRevision: m.SourceRevision, DestinationID: dest.ID, Color: "#111111", DestinationColor: str("#222222")},
+			{Label: "Tunnel", MonitorID: m.ID, SourceRevision: m.SourceRevision, ViaID: via.ID, DestinationID: dest.ID, Color: "#333333", ViaColor: str("#444444"), DestinationColor: str("#666666")},
+		},
+	}
+	page := &model.StatusPage{Layout: layout}
+	if err := a.validateStatusLayout(page); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := a.statusSnapshot(page, 0, nowUnix())
+	if err != nil || len(snap.Items) != 2 {
+		t.Fatal(snap, err)
+	}
+	direct, tunnel := snap.Items[0], snap.Items[1]
+	if direct.Key != tunnel.Key || direct.Destination != tunnel.Destination || direct.Destination.Key != tunnel.Destination.Key {
+		t.Fatal("shared source or destination was not deduplicated", direct, tunnel)
+	}
+	if direct.Destination.Color != "#222222" || tunnel.Via == nil || tunnel.Via.Color != "#444444" || tunnel.Via.Key == "" {
+		t.Fatal("section colors or node keys missing", direct, tunnel)
+	}
+	if direct.DirectTraffic != "busy" || tunnel.TunnelTraffic != "normal" {
+		t.Fatalf("traffic split wrong: direct=%q tunnel=%q", direct.DirectTraffic, tunnel.TunnelTraffic)
+	}
+	empty := ""
+	clearPage := &model.StatusPage{Layout: model.StatusLayout{
+		Nodes: map[int64]string{dest.ID: "Dest"},
+		Items: []model.StatusItem{{Label: "Clear", MonitorID: m.ID, SourceRevision: m.SourceRevision, DestinationID: dest.ID, Color: "#111111", DestinationColor: &empty}},
+	}}
+	cleared, err := a.statusSnapshot(clearPage, 0, nowUnix())
+	if err != nil || cleared.Items[0].Destination.Color != "" {
+		t.Fatal("explicit empty destination color fell back", cleared, err)
+	}
+	page.Layout.Items[0].ViaColor = str("bad")
+	if a.validateStatusLayout(page) == nil {
+		t.Fatal("accepted invalid via color")
+	}
+}

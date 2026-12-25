@@ -88,44 +88,46 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     ['#10b981', t('زمردی','Emerald')],
     ['#06b6d4', t('فیروزه‌ای','Cyan')],
   ];
-  function colorField(row) {
-    const color = normalizeColor(row.color), picker = color || DEFAULT_COLOR;
+  function colorField(name, label, value) {
+    const color = normalizeColor(value), picker = color || DEFAULT_COLOR;
     const custom = color && !colorPresets.some(([hex])=>hex===color);
-    return `<div class="field sp-color-field">
-      <span class="sp-color-label">${t('رنگ دسته (اختیاری)','Category color (optional)')}</span>
+    return `<div class="field sp-color-field" data-color-field="${name}">
+      <span class="sp-color-label">${label}</span>
       <div class="sp-color-row">
         <div class="sp-palette" role="group" aria-label="${t('رنگ‌های آماده','Preset colors')}">
-          ${colorPresets.map(([hex,name])=>`<button type="button" class="sp-swatch${hex===color?' is-active':''}" data-color-set="${hex}" style="--swatch:${hex}" aria-label="${name}" aria-pressed="${hex===color}" title="${name}">${icon('check')}</button>`).join('')}
+          ${colorPresets.map(([hex,pname])=>`<button type="button" class="sp-swatch${hex===color?' is-active':''}" data-color-set="${hex}" style="--swatch:${hex}" aria-label="${pname}" aria-pressed="${hex===color}" title="${pname}">${icon('check')}</button>`).join('')}
           <label class="sp-swatch sp-swatch-custom${custom?' is-active':''}" style="--custom:${picker}" title="${t('رنگ دلخواه','Custom color')}">
-            <input type="color" name="color_picker" value="${picker}" aria-label="${t('انتخاب رنگ دلخواه','Choose a custom color')}">
+            <input type="color" name="${name}_picker" value="${picker}" aria-label="${t('انتخاب رنگ دلخواه','Choose a custom color')}">
             <span class="sp-swatch-dot" aria-hidden="true"></span>
           </label>
         </div>
         <div class="sp-color-value">
-          <input class="input sp-color-hex" name="color" value="${esc(color)}" dir="ltr" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="${DEFAULT_COLOR}" aria-label="${t('کد رنگ','Color hex code')}" autocomplete="off" spellcheck="false">
-          <button type="button" class="sp-color-clear" data-color-clear aria-label="${t('حذف رنگ دسته','Clear category color')}" title="${t('حذف رنگ','Clear color')}" ${color?'':'disabled'}>${icon('close')}</button>
+          <input class="input sp-color-hex" name="${name}" value="${esc(color)}" dir="ltr" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="${DEFAULT_COLOR}" aria-label="${t('کد رنگ','Color hex code')}" autocomplete="off" spellcheck="false">
+          <button type="button" class="sp-color-clear" data-color-clear aria-label="${t('حذف رنگ','Clear color')}" title="${t('حذف رنگ','Clear color')}" ${color?'':'disabled'}>${icon('close')}</button>
         </div>
       </div>
     </div>`;
   }
-  function syncColorField(row) {
-    const raw = control(row,'color').value.trim();
+  function syncColorField(field, row) {
+    const input = control(row, field.dataset.colorField);
+    const raw = input?.value.trim() || '';
     const color = normalizeColor(raw);
-    const custom = row.querySelector('.sp-swatch-custom');
+    const custom = field.querySelector('.sp-swatch-custom');
     if (custom) {
       custom.style.setProperty('--custom', color || DEFAULT_COLOR);
       custom.classList.toggle('is-active', !!color && !colorPresets.some(([hex])=>hex===color));
     }
-    const picker = control(row,'color_picker');
+    const picker = field.querySelector('input[type="color"]');
     if (picker) picker.value = color || DEFAULT_COLOR;
-    for (const swatch of row.querySelectorAll('[data-color-set]')) {
+    for (const swatch of field.querySelectorAll('[data-color-set]')) {
       const active = color === swatch.dataset.colorSet;
       swatch.classList.toggle('is-active', active);
       swatch.setAttribute('aria-pressed', String(active));
     }
-    const clear = row.querySelector('[data-color-clear]');
+    const clear = field.querySelector('[data-color-clear]');
     if (clear) clear.disabled = !raw;
   }
+  const rowColor = (row, name) => row[name] === undefined || row[name] === null ? (row.color || '') : row[name];
   function trafficPicker(agentMap, selectedIds) {
     const selected = new Set(selectedIds.map(String));
     const entries = [...agentMap];
@@ -209,12 +211,16 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         ${field(t('نام عمومی','Public name'),'label',row.label)}
         ${field(t('گروه (اختیاری)','Group (optional)'),'group',row.group,'maxlength="120"')}
         ${field(t('تگ‌های عمومی (حداکثر ۳ تگ، هرکدام ۱۲ نویسه)','Public tags (up to 3, 12 characters each)'),'tags',row.tags?.join(', '),'maxlength="80" placeholder="EU, Core"')}
-        ${colorField(row)}
+        ${colorField('color', history?t('رنگ سابقه (اختیاری)','History color (optional)'):t('رنگ سرویس (اختیاری)','Service color (optional)'),row.color)}
       </div>
       ${history?`<div class="sp-consent">${proxyConsent(key,row.whole_proxy)}</div>`:`<div class="sp-grid">
         ${select(t('ایجنت مقصد','Destination agent'),'destination_id',agents,row.destination_id,t('بدون مسیر','No route'))}
         ${select(t('ایجنت میانی','Intermediate agent'),'via_id',agents,row.via_id,t('مستقیم','Direct'))}
         ${switchField('show_latency',t('نمایش تأخیر این سرویس','Show this service’s latency'),row.show_latency)}
+      </div>
+      <div class="sp-grid sp-colors">
+        ${colorField('via_color',t('رنگ مسیر (اختیاری)','Route color (optional)'),rowColor(row,'via_color'))}
+        ${colorField('destination_color',t('رنگ مقصد (اختیاری)','Destination color (optional)'),rowColor(row,'destination_color'))}
       </div>`}
     </div>`;
   }
@@ -296,8 +302,13 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     if (row.closest('#sp-history')) return {...result,whole_proxy:!!control(row,'whole_proxy')?.checked};
     const via_id = Number(control(row,'via_id').value);
     const destination_id = Number(control(row,'destination_id').value);
+    const via_color = control(row,'via_color').value.trim().toLowerCase();
+    const destination_color = control(row,'destination_color').value.trim().toLowerCase();
+    if ((via_color && !hexColor.test(via_color)) || (destination_color && !hexColor.test(destination_color))) {
+      throw Error(t('کد رنگ باید شش رقم هگز مانند #4055ab باشد.','Color must be a six-digit hex value like #4055ab.'));
+    }
     if (via_id && (!destination_id || destination_id===via_id)) throw Error(t('برای مسیر تونلی دو ایجنت متفاوت انتخاب کنید.','Choose two different agents for a tunnel.'));
-    return {...result,via_id,destination_id,config_key:key||'',show_latency:control(row,'show_latency').checked};
+    return {...result,via_id,destination_id,config_key:key||'',show_latency:control(row,'show_latency').checked,via_color,destination_color};
   }
   function readPage() {
     const items = [...ui.querySelectorAll('#sp-services .sp-row')].map(readRow);
@@ -349,21 +360,24 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       openMultiselect(multiselect,true);
       return;
     }
-    const row = e.target.closest('.sp-row');
-    if (!row) return;
-    if (e.target.name === 'color_picker') {
-      control(row,'color').value = e.target.value;
-      syncColorField(row);
-    } else if (e.target.name === 'color') {
-      syncColorField(row);
+    const colorField = e.target.closest('.sp-color-field');
+    if (colorField) {
+      const row = colorField.closest('.sp-row');
+      if (!row) return;
+      const input = control(row, colorField.dataset.colorField);
+      if (e.target.type === 'color') input.value = e.target.value;
+      if (e.target === input || e.target.type === 'color') syncColorField(colorField, row);
+      return;
     }
   };
   ui.onchange = e => {
     const row = e.target.closest('.sp-row');
     if (!row) return;
-    if (e.target.name==='color_picker' || e.target.name==='color') {
-      if (e.target.name==='color_picker') control(row,'color').value = e.target.value;
-      syncColorField(row);
+    const colorField = e.target.closest('.sp-color-field');
+    if (colorField) {
+      const input = control(row, colorField.dataset.colorField);
+      if (e.target.type === 'color') input.value = e.target.value;
+      syncColorField(colorField, row);
       return;
     }
     if (e.target.name==='source') {
@@ -441,17 +455,20 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     }
     const colorSet = e.target.closest('[data-color-set]');
     if (colorSet) {
+      const field = colorSet.closest('.sp-color-field');
       const row = colorSet.closest('.sp-row');
-      control(row,'color').value = colorSet.dataset.colorSet;
-      syncColorField(row);
+      control(row, field.dataset.colorField).value = colorSet.dataset.colorSet;
+      syncColorField(field, row);
       return;
     }
     const clearColor = e.target.closest('[data-color-clear]');
     if (clearColor) {
+      const field = clearColor.closest('.sp-color-field');
       const row = clearColor.closest('.sp-row');
-      control(row,'color').value = '';
-      syncColorField(row);
-      control(row,'color').focus({preventScroll:true});
+      const input = control(row, field.dataset.colorField);
+      input.value = '';
+      syncColorField(field, row);
+      input.focus({preventScroll:true});
       return;
     }
     const trigger = e.target.closest('[data-sp]');

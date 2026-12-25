@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	Version         = "1.12.0-beta.1"
+	Version         = "1.12.0-beta.2"
 	ProtocolVersion = agentproto.ProtocolVersion
 )
 

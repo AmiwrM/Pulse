@@ -23,16 +23,18 @@ type StatusLayout struct {
 }
 
 type StatusItem struct {
-	Group          string   `json:"group"`
-	Tags           []string `json:"tags,omitempty"`
-	Color          string   `json:"color,omitempty"`
-	Label          string   `json:"label"`
-	MonitorID      int64    `json:"monitor_id"`
-	SourceRevision int64    `json:"source_revision"`
-	ConfigKey      string   `json:"config_key"`
-	ShowLatency    bool     `json:"show_latency"`
-	ViaID          int64    `json:"via_id"`
-	DestinationID  int64    `json:"destination_id"`
+	Group            string   `json:"group"`
+	Tags             []string `json:"tags,omitempty"`
+	Color            string   `json:"color,omitempty"`
+	ViaColor         *string  `json:"via_color,omitempty"`
+	DestinationColor *string  `json:"destination_color,omitempty"`
+	Label            string   `json:"label"`
+	MonitorID        int64    `json:"monitor_id"`
+	SourceRevision   int64    `json:"source_revision"`
+	ConfigKey        string   `json:"config_key"`
+	ShowLatency      bool     `json:"show_latency"`
+	ViaID            int64    `json:"via_id"`
+	DestinationID    int64    `json:"destination_id"`
 }
 
 type StatusHistory struct {

@@ -133,7 +133,9 @@ func (a *App) validateStatusLayout(p *model.StatusPage) error {
 		}
 	}
 	for _, item := range l.Items {
-		if !validStatusLabel(item.Label) || !validStatusClassification(item.Group, item.Tags, item.Color) {
+		if !validStatusLabel(item.Label) || !validStatusClassification(item.Group, item.Tags, item.Color) ||
+			item.ViaColor != nil && *item.ViaColor != "" && !statusColor.MatchString(*item.ViaColor) ||
+			item.DestinationColor != nil && *item.DestinationColor != "" && !statusColor.MatchString(*item.DestinationColor) {
 			return invalid
 		}
 		if item.ViaID != 0 && (l.Nodes[item.ViaID] == "" || item.DestinationID == 0 || item.ViaID == item.DestinationID) || item.DestinationID != 0 && l.Nodes[item.DestinationID] == "" {

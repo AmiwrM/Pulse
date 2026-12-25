@@ -20,9 +20,9 @@ const slug = location.pathname.split('/').pop();
 const endpoint = preview ? `/api/status-pages/${slug}/preview` : `/api/public/status/${slug}`;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let paused = reduced.matches;
-let language, snapshot, period, sequence = 0, timer, request;
+let language, snapshot, period, sequence = 0, timer, request, lastShell;
 const t = (fa, en) => language === 'en' ? en : fa;
-const text = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const text = s => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const level = {light:1, normal:2, busy:3};
 const labels = () => ({
   up:t('در دسترس','Available'), down:t('اختلال','Disrupted'), stopped:t('متوقف','Paused'),
@@ -31,6 +31,7 @@ const labels = () => ({
 });
 
 function control(button, name, label) {
+  if (!button) return;
   button.innerHTML = icon(name);
   button.title = label;
   button.setAttribute('aria-label', label);
@@ -43,104 +44,422 @@ document.documentElement.classList.toggle('dark', matchMedia('(prefers-color-sch
 $('theme').onclick = () => { document.documentElement.classList.toggle('dark'); theme(); };
 theme();
 
+const MIN_ZOOM = 1, MAX_ZOOM = 2.8;
+let mapState = {x:0,y:0,s:1};
+let mapRuntime = null;
+
 function motion() {
-  const paths = $('paths');
-  if (!paths) return;
-  if (paused || document.hidden) paths.pauseAnimations();
-  else paths.unpauseAnimations();
-  control($('motion'), paused ? 'play' : 'pause', paused ? t('ادامهٔ حرکت','Resume motion') : t('توقف حرکت','Pause motion'));
+  const button = $('motion');
+  if (button) control(button, paused ? 'play' : 'pause', paused ? t('ادامهٔ حرکت','Resume motion') : t('توقف حرکت','Pause motion'));
+  const rt = mapRuntime;
+  if (!rt) return;
+  if (paused || document.hidden) stopLoop(rt);
+  else startLoop(rt);
 }
 reduced.onchange = () => { paused = reduced.matches; motion(); };
 
-let mapState = {x:0,y:0,s:1};
-let mapObserver;
-const MIN_ZOOM = 1, MAX_ZOOM = 2.8;
+function stopLoop(rt) {
+  if (rt.raf) cancelAnimationFrame(rt.raf);
+  rt.raf = 0;
+  rt.lastTs = 0;
+}
+function startLoop(rt) {
+  if (!rt || rt.raf || paused || document.hidden) return;
+  rt.lastTs = 0;
+  const frame = ts => {
+    if (mapRuntime !== rt || paused || document.hidden) { rt.raf = 0; return; }
+    if (!rt.lastTs) rt.lastTs = ts;
+    const dt = Math.min(.05, Math.max(0, (ts - rt.lastTs) / 1000));
+    rt.lastTs = ts;
+    stepDots(rt, dt);
+    rt.raf = requestAnimationFrame(frame);
+  };
+  rt.raf = requestAnimationFrame(frame);
+}
 function stopMap() {
-  mapObserver?.disconnect();
-  mapObserver = null;
+  const rt = mapRuntime;
+  mapRuntime = null;
+  if (!rt) return;
+  stopLoop(rt);
+  rt.observer?.disconnect();
+  if (rt.wheelTimer) clearTimeout(rt.wheelTimer);
 }
 
-function draw() {
-  const paths = $('paths');
-  const canvas = root.querySelector('[data-map-canvas]');
-  if (!paths || !canvas) return;
+function categoryBorder(color) {
+  return /^#[0-9a-f]{6}$/i.test(color) ? ` style="--category:${color}"` : '';
+}
+function tagsMarkup(tags) {
+  return tags?.length ? `<div class="category">${tags.map(tag=>`<span>${text(tag)}</span>`).join('')}</div>` : '';
+}
+function service(item, nodeKey) {
+  const state = labels()[item.state] || labels().unknown;
+  const label = text(item.label);
+  const latency = item.latency_ms == null ? '—' : `${item.latency_ms} ms`;
+  const tags = tagsMarkup(item.tags);
+  const meta = tags || item.state !== 'up';
+  const attrs = nodeKey ? ` data-node="${text(nodeKey)}" data-kind="source"` : '';
+  return `<div${attrs} data-service class="node service-card ${item.state==='down'?'failure':item.state}"${categoryBorder(item.color)}>
+    <div class="service-head"><i class="dot" title="${state}"></i><strong title="${label}">${label}</strong>
+    ${item.show_latency ? `<bdi class="service-latency" title="${t('تأخیر آخرین تست','Latest check latency')}: ${latency}">${latency}</bdi>` : ''}</div>
+    ${meta ? `<div class="service-meta">${tags}<small class="${item.state==='up'?'sr':''}">${state}</small></div>` : `<small class="sr">${state}</small>`}
+    </div>`;
+}
+function ratePair(compact) {
+  return [['rx','download',t('دریافت','Download')],['tx','upload',t('ارسال','Upload')]].map(([direction,glyph,label])=>`
+    <div class="rate ${direction}">${icon(glyph)}<div>
+      <span class="${compact?'sr':'rate-caption'}">${label}</span><bdi data-rate="${direction}"></bdi>
+    </div></div>`).join('');
+}
+function node(n, kind, color, destinationIndex, nodeKey) {
+  if (!n) return `<span class="direct">${t('مستقیم','Direct')}</span>`;
+  const states = labels();
+  const state = ['light','normal','busy','unknown'].includes(n.traffic) ? n.traffic : '';
+  const traffic = state ? states[state] : '';
+  const meter = [1,2,3].map(i=>`<i class="${(level[state] || 0)>=i?'on':''}"></i>`).join('');
+  const showRates = destinationIndex != null;
+  const label = text(n.label);
+  const showLevel = traffic && !n.hide_label;
+  return `<div class="node agent ${kind || ''} ${state}${showRates?' has-rates':''}"${categoryBorder(color)} data-node="${text(nodeKey || '')}" data-kind="${kind || ''}" data-traffic="${state}"><div><strong title="${label}">${label}</strong>
+    ${showLevel?`<small class="level"><span class="meter" aria-hidden="true">${meter}</span><span title="${traffic}">${traffic}</span></small>`:''}
+    ${showRates?`<div class="destination-traffic rate-pair" data-destination-index="${destinationIndex}">${ratePair(true)}</div>`:''}
+    </div>${icon('server')}</div>`;
+}
+function updateBandwidth(data) {
+  if (!data.bandwidth) return;
+  const number = new Intl.NumberFormat(t('fa','en'), {maximumFractionDigits:1});
+  const format = bytes => {
+    if (bytes == null) return '—';
+    const units = ['b/s','kb/s','Mb/s','Gb/s','Tb/s','Pb/s','Eb/s','Zb/s'];
+    let bits = bytes*8;
+    let unit = 0;
+    while (bits>=1000 && unit<units.length-1) {
+      bits/=1000;
+      unit++;
+    }
+    return `${number.format(bits)} ${units[unit]}`;
+  };
+  const write = (container,rates) => {
+    for (const direction of ['rx','tx']) {
+      const value = container.querySelector(`[data-rate="${direction}"]`);
+      if (!value) continue;
+      const formatted = format(rates?.[`${direction}_bps`]);
+      value.textContent = formatted;
+      value.title = formatted;
+    }
+  };
+  const total = root.querySelector('.traffic-total');
+  if (total) {
+    write(total,data.bandwidth.rates);
+    total.querySelector('.traffic-note').textContent = data.bandwidth.rates
+      ? data.bandwidth.partial ? t('جمع گزارش‌های در دسترس','Total from available reports') : ''
+      : t('فعلاً داده‌ای در دسترس نیست','No recent data');
+  }
+  for (const el of root.querySelectorAll('[data-destination-index]')) {
+    const item = data.items[Number(el.dataset.destinationIndex)];
+    write(el, item?.destination_rates);
+  }
+}
+function grouped(items, render) {
+  const groups = new Map([['',[]]]);
+  for (const item of items) {
+    const name = item.group || '';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(item);
+  }
+  return Array.from(groups, ([name, rows]) => {
+    return `${name ? `<h3 class="category-heading">${text(name)}</h3>` : ''}${render(rows)}`;
+  }).join('');
+}
+
+// ---- Connection graph ----
+const svgNS = 'http://www.w3.org/2000/svg';
+const DOT_SPACING = [0,105,54,30];
+const DOT_SPEED = [0,32,55,80];
+
+function graphModel(data) {
+  const sources = new Map(), vias = new Map(), dests = new Map(), edges = new Map();
+  (data.items || []).forEach((item, index) => {
+    if (!item.destination) return;
+    const sk = item.key != null ? `s|${item.key}` : `s|${item.label}|${index}`;
+    if (!sources.has(sk)) sources.set(sk, {nodeKey:sk, item});
+    let vk = null;
+    if (item.via) {
+      vk = item.via.key != null ? `v|${item.via.key}` : `v|${item.via.label}`;
+      if (!vias.has(vk)) vias.set(vk, {nodeKey:vk, node:item.via, color:item.via.color || item.color});
+    }
+    const dk = item.destination.key != null ? `d|${item.destination.key}` : `d|${item.destination.label}`;
+    if (!dests.has(dk)) dests.set(dk, {nodeKey:dk, node:item.destination, color:item.destination.color || item.color, ratesIndex:data.show_destination_rates ? index : null});
+    const add = (from, to, traffic) => {
+      const key = `${from}>${to}`;
+      const prev = edges.get(key);
+      if (prev) prev.traffic = traffic || prev.traffic;
+      else edges.set(key, {key, from, to, traffic: traffic || 'unknown'});
+    };
+    if (vk) {
+      add(sk, vk, item.via.traffic);
+      add(vk, dk, item.tunnel_traffic || item.destination.traffic);
+    } else {
+      add(sk, dk, item.direct_traffic || item.destination.traffic);
+    }
+  });
+  return {sources, vias, dests, edges};
+}
+function graphHTML(model, data) {
+  const groups = new Map([['',[]]]);
+  for (const source of model.sources.values()) {
+    const name = source.item.group || '';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(source);
+  }
+  const sourceHTML = Array.from(groups, ([name, rows]) =>
+    `${name ? `<h3 class="category-heading">${text(name)}</h3>` : ''}${rows.map(source => service(source.item, source.nodeKey)).join('')}`).join('');
+  const viaHTML = Array.from(model.vias.values(), v => node(v.node, 'via', v.color, null, v.nodeKey)).join('');
+  const destHTML = Array.from(model.dests.values(), d => node(d.node, 'destination', d.color, d.ratesIndex, d.nodeKey)).join('');
+  return `<div class="graph-col sources" data-col="sources">${sourceHTML}</div>
+    <div class="graph-col vias" data-col="vias">${viaHTML}</div>
+    <div class="graph-col destinations" data-col="destinations">${destHTML}</div>`;
+}
+function parseNode(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html.trim();
+  return tpl.content.firstElementChild;
+}
+function patchNode(el, html) {
+  const fresh = parseNode(html);
+  if (!fresh) return;
+  if (el.className !== fresh.className) el.className = fresh.className;
+  for (const name of ['style','data-traffic','data-destination-index','title']) {
+    const value = fresh.getAttribute(name);
+    if (value == null) el.removeAttribute(name);
+    else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+  if (el.innerHTML !== fresh.innerHTML) el.innerHTML = fresh.innerHTML;
+}
+function localRect(el, box, scale) {
+  const r = el.getBoundingClientRect();
+  return {x:(r.left-box.left)/scale, y:(r.top-box.top)/scale, w:r.width/scale, h:r.height/scale};
+}
+function createEdge(rt, edge) {
+  const g = document.createElementNS(svgNS, 'g');
+  g.setAttribute('data-edge', edge.key);
+  const path = document.createElementNS(svgNS, 'path');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'var(--wire)');
+  path.setAttribute('stroke-width', '1.6');
+  g.appendChild(path);
+  rt.paths.appendChild(g);
+  return {key:edge.key, from:edge.from, to:edge.to, g, path, geom:null, traffic:'unknown', speed:0, lastSpeed:0, dots:[]};
+}
+function cubicPoint(g, p) {
+  const u = 1 - p, a = u*u*u, b = 3*u*u*p, c = 3*u*p*p, d = p*p*p;
+  return {x:a*g.x + b*g.mid + c*g.mid + d*g.X, y:a*g.y + b*g.y + c*g.Y + d*g.Y};
+}
+function desiredDots(e) {
+  if (!e.speed || !e.geom) return 0;
+  return Math.max(1, Math.min(12, Math.round(Math.abs(e.geom.X - e.geom.x) / DOT_SPACING[e.speed])));
+}
+function addDot(e, wait, phase = 0) {
+  const circle = document.createElementNS(svgNS, 'circle');
+  circle.setAttribute('class', 'particle');
+  circle.setAttribute('r', e.speed === 3 ? '3.2' : '2.6');
+  circle.setAttribute('fill', 'var(--blue)');
+  const start = e.geom ? cubicPoint(e.geom, phase) : {x:0,y:0};
+  circle.setAttribute('cx', start.x.toFixed(2));
+  circle.setAttribute('cy', start.y.toFixed(2));
+  circle.style.opacity = wait > 0 ? '0' : '1';
+  e.g.appendChild(circle);
+  return {el:circle, phase, wait, retire:false};
+}
+function syncEdgeDots(e) {
+  if (e.speed > 0) e.lastSpeed = e.speed;
+  const want = desiredDots(e);
+  const active = e.dots.filter(d => !d.retire);
+  if (active.length < want && e.geom) {
+    const add = want - active.length;
+    const total = active.length + add;
+    const travel = e.geom.len / Math.max(1, DOT_SPEED[e.speed]);
+    for (let i = 0; i < add; i++) {
+      const still = paused || reduced.matches || document.hidden;
+      const phase = still ? (active.length + i + .35) / total : 0;
+      const wait = !still && add > 1 ? (i / add) * travel * .7 : 0;
+      e.dots.push(addDot(e, wait, phase));
+    }
+  } else if (active.length > want) {
+    let count = active.length;
+    for (let i = e.dots.length - 1; i >= 0 && count > want; i--) {
+      const d = e.dots[i];
+      if (d.retire) continue;
+      if (d.wait > 0) {
+        d.el.remove();
+        e.dots.splice(i, 1);
+      } else {
+        d.retire = true;
+      }
+      count--;
+    }
+  }
+  const r = e.speed === 3 ? '3.2' : '2.6';
+  for (const d of e.dots) d.el.setAttribute('r', r);
+}
+function layoutEdges(rt) {
+  if (!rt?.model) return;
+  const rtl = document.documentElement.dir === 'rtl';
+  const box = rt.canvas.getBoundingClientRect();
   const scale = mapState.s || 1;
-  const box = canvas.getBoundingClientRect();
   const measure = el => {
     const r = el.getBoundingClientRect();
     return {left:(r.left-box.left)/scale, right:(r.right-box.left)/scale, top:(r.top-box.top)/scale, height:r.height/scale};
   };
-  const rtl = document.dir === 'rtl';
-  let svg = '';
-  function connect(from, to) {
-    const a = measure(from), b = measure(to);
+  const seen = new Set();
+  for (const edge of rt.model.edges.values()) {
+    const fromEl = rt.nodeEls.get(edge.from), toEl = rt.nodeEls.get(edge.to);
+    if (!fromEl || !toEl) continue;
+    seen.add(edge.key);
+    let e = rt.edges.get(edge.key);
+    if (!e) {
+      e = createEdge(rt, edge);
+      rt.edges.set(edge.key, e);
+    }
+    const a = measure(fromEl), b = measure(toEl);
     const x = rtl ? a.left : a.right, y = a.top + a.height/2;
     const X = rtl ? b.right : b.left, Y = b.top + b.height/2;
     const mid = (x+X)/2;
     const d = `M${x} ${y} C${mid} ${y} ${mid} ${Y} ${X} ${Y}`;
-    const speed = level[to.dataset.traffic] || 0;
-    svg += `<path d="${d}" fill="none" stroke="var(--wire)" stroke-width="${speed===3?2.3:1.6}"/>`;
-    if (!speed) return;
-    const count = Math.max(1, Math.round(Math.abs(x-X)/[0,105,54,30][speed]));
-    const dur = Math.max(.5,Math.hypot(x-X,y-Y)/[0,32,55,80][speed]);
-    for (let i=0;i<count;i++) {
-      svg += `<circle r="${speed===3?3.2:2.6}" fill="var(--blue)"><animateMotion path="${d}" calcMode="paced" dur="${dur}s" begin="-${dur*(i+.35)/count}s" repeatCount="indefinite"/></circle>`;
+    if (e.geom?.d !== d) {
+      e.geom = {x,y,X,Y,mid,d,len:Math.max(1,Math.hypot(X-x,Y-y))};
+      e.path.setAttribute('d', d);
+    }
+    e.traffic = edge.traffic || 'unknown';
+    e.speed = level[e.traffic] || 0;
+    e.path.setAttribute('stroke-width', e.speed === 3 ? '2.3' : '1.6');
+    syncEdgeDots(e);
+  }
+  for (const [key, e] of rt.edges) {
+    if (!seen.has(key)) {
+      e.g.remove();
+      rt.edges.delete(key);
     }
   }
-  for (const row of root.querySelectorAll('.route')) {
-    const [first, last] = row.querySelectorAll('.agent');
-    for (const service of row.querySelectorAll('[data-service]')) connect(service,first);
-    if (last) connect(first,last);
+}
+function stepDots(rt, dt) {
+  for (const e of rt.edges.values()) {
+    if (!e.geom) continue;
+    for (let i = e.dots.length - 1; i >= 0; i--) {
+      const d = e.dots[i];
+      if (d.wait > 0) {
+        d.wait -= dt;
+        if (d.wait > 0) continue;
+        d.wait = 0;
+        d.el.style.opacity = '1';
+      }
+      const speed = d.retire ? (e.lastSpeed || e.speed) : e.speed;
+      if (!speed) {
+        d.el.remove();
+        e.dots.splice(i, 1);
+        continue;
+      }
+      d.phase += dt * speed / e.geom.len;
+      if (d.phase >= 1) {
+        if (d.retire) {
+          d.el.remove();
+          e.dots.splice(i, 1);
+          continue;
+        }
+        d.phase -= Math.floor(d.phase);
+      }
+      const p = cubicPoint(e.geom, d.phase);
+      d.el.setAttribute('cx', p.x.toFixed(2));
+      d.el.setAttribute('cy', p.y.toFixed(2));
+    }
   }
-  paths.innerHTML = svg;
+}
+function syncMap(data) {
+  const rt = mapRuntime;
+  if (!rt) return;
+  const model = graphModel(data);
+  const box = rt.canvas.getBoundingClientRect();
+  const scale = mapState.s || 1;
+  const oldRects = new Map();
+  for (const [key, el] of rt.nodeEls) oldRects.set(key, localRect(el, box, scale));
+  const signature = `${[...model.sources.keys()].join(',')}|${[...model.vias.keys()].join(',')}|${[...model.dests.keys()].join(',')}|${[...model.edges.keys()].join(',')}`;
+  if (signature !== rt.signature || !rt.graph.firstElementChild) {
+    rt.graph.innerHTML = graphHTML(model, data);
+    rt.signature = signature;
+    rt.nodeEls = new Map();
+    for (const el of rt.graph.querySelectorAll('[data-node]')) rt.nodeEls.set(el.dataset.node, el);
+  } else {
+    const markup = new Map();
+    for (const source of model.sources.values()) markup.set(source.nodeKey, service(source.item, source.nodeKey));
+    for (const v of model.vias.values()) markup.set(v.nodeKey, node(v.node, 'via', v.color, null, v.nodeKey));
+    for (const d of model.dests.values()) markup.set(d.nodeKey, node(d.node, 'destination', d.color, d.ratesIndex, d.nodeKey));
+    for (const [key, html] of markup) {
+      const el = rt.nodeEls.get(key);
+      if (el) patchNode(el, html);
+    }
+  }
+  rt.model = model;
+  layoutEdges(rt);
+  if (!reduced.matches) {
+    const nextBox = rt.canvas.getBoundingClientRect();
+    const nextScale = mapState.s || 1;
+    for (const [key, el] of rt.nodeEls) {
+      const old = oldRects.get(key);
+      if (!old) continue;
+      const now = localRect(el, nextBox, nextScale);
+      const dx = old.x - now.x, dy = old.y - now.y;
+      if (Math.abs(dx) > .5 || Math.abs(dy) > .5) {
+        el.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'translate(0,0)'}], {duration:340, easing:'cubic-bezier(.23,1,.32,1)'});
+      }
+    }
+  }
+  applyMap(rt, false);
   motion();
 }
-
-function initMap() {
+function applyMap(rt, animate) {
+  const stage = rt.stage, canvas = rt.canvas;
+  const vw = stage.clientWidth, vh = stage.clientHeight;
+  const sw = canvas.offsetWidth * mapState.s, sh = canvas.offsetHeight * mapState.s;
+  mapState.x = sw <= vw ? (vw - sw) / 2 : Math.min(0, Math.max(vw - sw, mapState.x));
+  mapState.y = sh <= vh ? (vh - sh) / 2 : Math.min(0, Math.max(vh - sh, mapState.y));
+  canvas.classList.toggle('is-animating', !!animate && !reduced.matches);
+  canvas.style.transform = `translate3d(${mapState.x}px,${mapState.y}px,0) scale(${mapState.s})`;
+  rt.map.classList.toggle('is-zoomed', mapState.s > 1.001);
+  const zoomText = `${Math.round(mapState.s * 100)}%`;
+  if (rt.status && zoomText !== rt.zoomText) {
+    rt.zoomText = zoomText;
+    rt.status.textContent = zoomText;
+  }
+}
+function initMap(data) {
   const map = root.querySelector('[data-map]');
   if (!map) return;
   const stage = map.querySelector('[data-map-stage]');
   const canvas = map.querySelector('[data-map-canvas]');
+  const graph = canvas.querySelector('[data-graph]');
+  const paths = canvas.querySelector('#paths');
   const status = map.querySelector('[data-map-status]');
-  mapState = {x:0,y:0,s:1};
+  const rt = {map, stage, canvas, graph, paths, status, edges:new Map(), nodeEls:new Map(), signature:'', raf:0, lastTs:0, observer:null, wheelTimer:0, zoomText:''};
+  mapRuntime = rt;
   const pointers = new Map();
-  let drag = null, pinch = null, lastZoomText = '';
-  const clamp = () => {
-    const vw = stage.clientWidth, vh = stage.clientHeight;
-    const sw = canvas.offsetWidth * mapState.s, sh = canvas.offsetHeight * mapState.s;
-    mapState.x = sw <= vw ? (vw - sw) / 2 : Math.min(0, Math.max(vw - sw, mapState.x));
-    mapState.y = sh <= vh ? (vh - sh) / 2 : Math.min(0, Math.max(vh - sh, mapState.y));
-  };
-  const apply = animate => {
-    clamp();
-    canvas.classList.toggle('is-animating', !!animate && !reduced.matches);
-    canvas.style.transform = `translate3d(${mapState.x}px,${mapState.y}px,0) scale(${mapState.s})`;
-    map.classList.toggle('is-zoomed', mapState.s > 1.001);
-    const zoomText = `${Math.round(mapState.s * 100)}%`;
-    if (status && zoomText !== lastZoomText) {
-      lastZoomText = zoomText;
-      status.textContent = zoomText;
-    }
+  let drag = null, pinch = null;
+  const localPoint = (clientX, clientY) => {
+    const r = stage.getBoundingClientRect();
+    return {x: clientX - r.left, y: clientY - r.top};
   };
   const zoomAt = (next, cx, cy, animate) => {
     const s = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
-    if (Math.abs(s - mapState.s) < 0.0005) return;
-    const rect = stage.getBoundingClientRect();
-    const px = cx == null ? rect.width / 2 : cx - rect.left;
-    const py = cy == null ? rect.height / 2 : cy - rect.top;
+    if (Math.abs(s - mapState.s) < .0005) return;
+    const r = stage.getBoundingClientRect();
+    const px = cx == null ? r.width / 2 : cx - r.left;
+    const py = cy == null ? r.height / 2 : cy - r.top;
     const ratio = s / mapState.s;
     mapState = {s, x: px - (px - mapState.x) * ratio, y: py - (py - mapState.y) * ratio};
-    apply(animate);
+    applyMap(rt, animate);
   };
   const reset = animate => {
     mapState = {x:0,y:0,s:1};
-    apply(animate);
+    applyMap(rt, animate);
   };
-  const localPoint = (clientX, clientY) => {
-    const rect = stage.getBoundingClientRect();
-    return {x: clientX - rect.left, y: clientY - rect.top};
-  };
-
   map.addEventListener('click', e => {
     const btn = e.target.closest('[data-map-action]');
     if (!btn) return;
@@ -154,10 +473,10 @@ function initMap() {
     const pan = 48;
     let handled = true;
     switch (e.key) {
-      case 'ArrowLeft': mapState.x += pan; apply(true); break;
-      case 'ArrowRight': mapState.x -= pan; apply(true); break;
-      case 'ArrowUp': mapState.y += pan; apply(true); break;
-      case 'ArrowDown': mapState.y -= pan; apply(true); break;
+      case 'ArrowLeft': mapState.x += pan; applyMap(rt, true); break;
+      case 'ArrowRight': mapState.x -= pan; applyMap(rt, true); break;
+      case 'ArrowUp': mapState.y += pan; applyMap(rt, true); break;
+      case 'ArrowDown': mapState.y -= pan; applyMap(rt, true); break;
       case '+': case '=': zoomAt(mapState.s * 1.3, null, null, true); break;
       case '-': case '_': zoomAt(mapState.s / 1.3, null, null, true); break;
       case '0': case 'Home': reset(true); break;
@@ -167,11 +486,22 @@ function initMap() {
   });
   stage.addEventListener('wheel', e => {
     if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    const unit = e.deltaMode === 1 ? 0.045 : e.deltaMode === 2 ? 0.5 : 0.0017;
+    const unit = e.deltaMode === 1 ? .045 : e.deltaMode === 2 ? .5 : .0017;
     const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, mapState.s * Math.exp(-e.deltaY * unit)));
-    if (Math.abs(next - mapState.s) < 0.0005) return;
+    if (Math.abs(next - mapState.s) < .0005) return;
     e.preventDefault();
     zoomAt(next, e.clientX, e.clientY, false);
+    canvas.classList.add('is-wheeling');
+    clearTimeout(rt.wheelTimer);
+    rt.wheelTimer = setTimeout(() => {
+      if (mapRuntime !== rt) return;
+      canvas.classList.remove('is-wheeling');
+      // Re-rasterize the transformed layer at the settled scale for crisp text.
+      const transform = canvas.style.transform;
+      canvas.style.transform = 'translateZ(0)';
+      void canvas.offsetWidth;
+      canvas.style.transform = transform;
+    }, 120);
   }, {passive:false});
   stage.addEventListener('pointerdown', e => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -201,12 +531,12 @@ function initMap() {
       const ratio = s / pinch.s;
       const p = localPoint((a.x+b.x)/2, (a.y+b.y)/2);
       mapState = {s, x:p.x - (pinch.mx - pinch.x) * ratio, y:p.y - (pinch.my - pinch.y) * ratio};
-      apply(false);
+      applyMap(rt, false);
       return;
     }
     if (drag) {
       mapState = {...mapState, x:drag.ox + e.clientX - drag.x, y:drag.oy + e.clientY - drag.y};
-      apply(false);
+      applyMap(rt, false);
     }
   });
   const endPointer = e => {
@@ -224,107 +554,16 @@ function initMap() {
   stage.addEventListener('pointerup', endPointer);
   stage.addEventListener('pointercancel', endPointer);
   stage.addEventListener('lostpointercapture', endPointer);
-
-  mapObserver?.disconnect();
-  mapObserver = new ResizeObserver(() => { apply(false); draw(); });
-  mapObserver.observe(stage);
-  apply(false);
-  draw();
+  rt.observer = new ResizeObserver(() => {
+    if (mapRuntime !== rt) return;
+    applyMap(rt, false);
+    layoutEdges(rt);
+  });
+  rt.observer.observe(stage);
+  applyMap(rt, false);
+  syncMap(data);
 }
 
-function node(n, kind, color, destinationIndex) {
-  if (!n) return `<span class="direct">${t('مستقیم','Direct')}</span>`;
-  const states = labels();
-  const state = ['light','normal','busy','unknown'].includes(n.traffic) ? n.traffic : '';
-  const traffic = state ? states[state] : '';
-  const meter = [1,2,3].map(i=>`<i class="${(level[state] || 0)>=i?'on':''}"></i>`).join('');
-  const showRates = destinationIndex != null;
-  const label = text(n.label);
-  const showLevel = traffic && !n.hide_label;
-  return `<div class="node agent ${kind || ''} ${state}${showRates?' has-rates':''}"${categoryBorder(color)} data-traffic="${state}"><div><strong title="${label}">${label}</strong>
-    ${showLevel?`<small class="level"><span class="meter" aria-hidden="true">${meter}</span><span title="${traffic}">${traffic}</span></small>`:''}
-    ${showRates?`<div class="destination-traffic rate-pair" data-destination-index="${destinationIndex}">${ratePair(true)}</div>`:''}
-    </div>${icon('server')}</div>`;
-}
-
-function ratePair(compact) {
-  return [['rx','download',t('دریافت','Download')],['tx','upload',t('ارسال','Upload')]].map(([direction,glyph,label])=>`
-    <div class="rate ${direction}">${icon(glyph)}<div>
-      <span class="${compact?'sr':'rate-caption'}">${label}</span><bdi data-rate="${direction}"></bdi>
-    </div></div>`).join('');
-}
-
-function updateBandwidth(data) {
-  const number = new Intl.NumberFormat(t('fa','en'), {maximumFractionDigits:1});
-  const format = bytes => {
-    if (bytes == null) return '—';
-    const units = ['b/s','kb/s','Mb/s','Gb/s','Tb/s','Pb/s','Eb/s','Zb/s'];
-    let bits = bytes*8;
-    let unit = 0;
-    while (bits>=1000 && unit<units.length-1) {
-      bits/=1000;
-      unit++;
-    }
-    return `${number.format(bits)} ${units[unit]}`;
-  };
-  const write = (container,rates) => {
-    for (const direction of ['rx','tx']) {
-      const value = container.querySelector(`[data-rate="${direction}"]`);
-      const formatted = format(rates?.[`${direction}_bps`]);
-      value.textContent = formatted;
-      value.title = formatted;
-    }
-  };
-  const total = root.querySelector('.traffic-total');
-  if (total) {
-    write(total,data.bandwidth.rates);
-    total.querySelector('.traffic-note').textContent = data.bandwidth.rates
-      ? data.bandwidth.partial ? t('جمع گزارش‌های در دسترس','Total from available reports') : ''
-      : t('فعلاً داده‌ای در دسترس نیست','No recent data');
-  }
-  for (const el of root.querySelectorAll('[data-destination-index]')) {
-    write(el,data.items[el.dataset.destinationIndex].destination_rates);
-  }
-}
-function service(item) {
-  const state = labels()[item.state] || labels().unknown;
-  const label = text(item.label);
-  const latency = item.latency_ms == null ? '—' : `${item.latency_ms} ms`;
-  const tags = tagsMarkup(item.tags);
-  const meta = tags || item.state !== 'up';
-  return `<div data-service class="node service-card ${item.state==='down'?'failure':item.state}"${categoryBorder(item.color)}>
-    <div class="service-head"><i class="dot" title="${state}"></i><strong title="${label}">${label}</strong>
-    ${item.show_latency ? `<bdi class="service-latency" title="${t('تأخیر آخرین تست','Latest check latency')}: ${latency}">${latency}</bdi>` : ''}</div>
-    ${meta ? `<div class="service-meta">${tags}<small class="${item.state==='up'?'sr':''}">${state}</small></div>` : `<small class="sr">${state}</small>`}
-    </div>`;
-}
-function categoryBorder(color) {
-  return /^#[0-9a-f]{6}$/i.test(color) ? ` style="--category:${color}"` : '';
-}
-function tagsMarkup(tags) {
-  return tags?.length ? `<div class="category">${tags.map(tag=>`<span>${text(tag)}</span>`).join('')}</div>` : '';
-}
-function grouped(items, render) {
-  const groups = new Map([['',[]]]);
-  for (const item of items) {
-    const name = item.group || '';
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(item);
-  }
-  return Array.from(groups, ([name, rows]) => {
-    return `${name ? `<h3 class="category-heading">${text(name)}</h3>` : ''}${render(rows)}`;
-  }).join('');
-}
-function mapRows(items, destinationIndex) {
-  const rows = [];
-  for (const item of items) {
-    const key = JSON.stringify([item.via,item.destination]);
-    if (rows.at(-1)?.key !== key) rows.push({key,item,services:[]});
-    rows.at(-1).services.push(service(item));
-  }
-  return rows.map(({item,services}) => `
-    <div class="row route"><div class="sources">${services.join('')}</div>${node(item.via,'via',item.color)}${node(item.destination,'destination',item.color,destinationIndex(item))}</div>`).join('');
-}
 function historyRow(row, timeRange) {
   const names = labels();
   const percent = row.percent == null ? '—' : `${Number(row.percent.toFixed(2))}%`;
@@ -341,12 +580,37 @@ function historyRow(row, timeRange) {
 function duration(h) {
   return h>24 && h%24===0 ? `${h/24} ${t('روز','days')}` : `${h} ${t('ساعت',h===1?'hour':'hours')}`;
 }
-function renderStatus(root, data) {
-  const {title,items,summary,hours,history} = data;
+function historyMarkup(data) {
   const date = new Intl.DateTimeFormat(t('fa','en'), {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
-  const step = data.period*3600000/(history[0]?.bars.length || 1);
+  const step = data.period*3600000/(data.history[0]?.bars.length || 1);
   const start = (data.history_end-data.period*3600)*1000;
   const timeRange = i => Number.isFinite(start) ? date.formatRange(start+i*step,start+(i+1)*step) : '';
+  return grouped(data.history, rows=>rows.map(row=>historyRow(row,timeRange)).join(''));
+}
+function periodButtons(data) {
+  return data.hours.map(h=>`<button type="button" data-period="${h}" aria-pressed="${h===data.period}">${duration(h)}</button>`).join('');
+}
+function summaryInner(data) {
+  const {title,items,summary} = data;
+  const status = ['up','down','stopped','unknown'].filter(k=>summary[k]).map(k=>`${summary[k]} ${labels()[k]}`);
+  if (summary.unavailable_nodes) status.push(`${summary.unavailable_nodes} ${t('نود بدون گزارش','nodes without reports')}`);
+  return `<h1>${text(title)}</h1>
+    ${status.length?`<p class="state ${summary.up!==items.length || summary.unavailable_nodes?'warn':''}"><i></i>${status.join(' · ')}</p>`:''}`;
+}
+function shellSignature(data) {
+  const history = data.history || [];
+  return JSON.stringify({
+    lang: data.language, ui: language, title: data.title,
+    bandwidth: !!data.bandwidth, showDestinationRates: !!data.show_destination_rates,
+    hours: data.hours || [],
+    items: (data.items || []).map(i => [i.key, i.label, i.group, i.tags, i.color, i.show_latency,
+      i.via && [i.via.key, i.via.label, i.via.color], i.destination && [i.destination.key, i.destination.label, i.destination.color]]),
+    latencyNote: (data.items || []).some(i => i.latency_ms != null),
+    history: history.map(h => [h.label, h.group, h.tags, h.color, h.kind]),
+  });
+}
+function renderStatus(root, data) {
+  const {title,items,hours,history} = data;
   document.title = `${title} · Pulse`;
   document.documentElement.lang = language;
   document.dir = t('rtl','ltr');
@@ -355,25 +619,25 @@ function renderStatus(root, data) {
   theme();
   const routes = items.filter(item=>item.destination);
   const plain = items.filter(item=>!item.destination);
-  const status = ['up','down','stopped','unknown'].filter(k=>summary[k]).map(k=>`${summary[k]} ${labels()[k]}`);
-  if (summary.unavailable_nodes) status.push(`${summary.unavailable_nodes} ${t('نود بدون گزارش','nodes without reports')}`);
+  const hasLatency = items.some(s=>s.latency_ms!=null);
   const focused = document.activeElement;
+  const focusPeriod = focused?.dataset?.period;
+  const focusMotion = focused?.id === 'motion';
   stopMap();
-  root.innerHTML = `<div class="flex summary"><h1>${text(title)}</h1>
-    ${status.length?`<p class="state ${summary.up!==items.length || summary.unavailable_nodes?'warn':''}"><i></i>${status.join(' · ')}</p>`:''}</div>
+  root.innerHTML = `<div class="flex summary" data-summary>${summaryInner(data)}</div>
     ${data.bandwidth ? `<section class="panel traffic-total">
       <div class="traffic-heading"><h2>${t('ترافیک کل','Total traffic')}</h2><span class="traffic-live">${t('لحظه‌ای','Live')}</span>
         <p class="traffic-note"></p></div>
       <div class="rate-pair">${ratePair(false)}</div>
     </section>`:''}
-    ${routes.length ? `<section class="panel">
-      <div class="flex bar"><h2>${icon('activity')}${t('ترافیک شبکه','Network traffic')}</h2><button id="motion" class="square"></button></div>
+    ${routes.length ? `<section class="panel" data-map-panel>
+      <div class="flex bar"><h2>${icon('activity')}${t('ترافیک شبکه','Network traffic')}</h2><button id="motion" type="button" class="square"></button></div>
       <div class="map" data-map tabindex="0" role="group" aria-label="${t('نقشهٔ ترافیک. برای جابه‌جایی بکشید یا از کلیدهای جهت‌دار و برای بزرگ‌نمایی از + و − استفاده کنید.','Traffic map. Drag or use arrow keys to pan, and plus or minus to zoom.')}">
         <div class="map-stage" data-map-stage>
           <div class="map-canvas" data-map-canvas>
             <svg id="paths" aria-hidden="true"></svg>
             <div class="row labels"><span>${t('سیستم کاربر','User device')}</span><span>${t('مسیر','Route')}</span><span>${t('مقصد','Destination')}</span></div>
-            ${grouped(routes,rows=>mapRows(rows,item=>data.show_destination_rates?items.indexOf(item):null))}
+            <div class="graph" data-graph></div>
           </div>
         </div>
         <div class="map-controls" role="group" aria-label="${t('کنترل‌های نقشه','Map controls')}">
@@ -385,30 +649,40 @@ function renderStatus(root, data) {
       </div>
       <p class="note">${t('نقطه‌های بیشتر و سریع‌تر یعنی ترافیک بیشتر روی نود.','More dots moving faster indicate higher traffic on that node.')}</p>
     </section>`:''}
-    ${plain.length ? `<section class="panel"><div class="bar"><h2>${t('سرویس‌ها','Services')}</h2></div>
-      <div class="plain">${grouped(plain,rows=>rows.map(service).join(''))}</div></section>`:''}
-    ${items.some(s=>s.latency_ms!=null)?`<p class="note">${t('زمان کنار هر سرویس، تأخیری است که پالس در آخرین تست اندازه گرفته است.','Latency is measured by Pulse during its latest check.')}</p>`:''}
-    ${history.length ? `<section class="panel"><div class="bar flex"><h2>${t('سابقهٔ دسترسی','Availability history')}</h2>
-      <div class="segment">${hours.map(h=>`<button data-period="${h}" aria-pressed="${h===data.period}">${duration(h)}</button>`).join('')}</div></div>
-      <div class="history">${grouped(history,rows=>rows.map(row=>historyRow(row,timeRange)).join(''))}</div>
+    ${plain.length ? `<section class="panel" data-plain-panel><div class="bar"><h2>${t('سرویس‌ها','Services')}</h2></div>
+      <div class="plain" data-plain>${grouped(plain,rows=>rows.map(item=>service(item)).join(''))}</div></section>`:''}
+    ${hasLatency?`<p class="note" data-latency-note>${t('زمان کنار هر سرویس، تأخیری است که پالس در آخرین تست اندازه گرفته است.','Latency is measured by Pulse during its latest check.')}</p>`:''}
+    ${history.length ? `<section class="panel" data-history-panel><div class="bar flex"><h2>${t('سابقهٔ دسترسی','Availability history')}</h2>
+      <div class="segment">${periodButtons(data)}</div></div>
+      <div class="history" data-history>${historyMarkup(data)}</div>
       <div class="note legend"><span><i class="key"></i>${labels().up}</span><span><i class="key error"></i>${labels().mixed}</span><span><i class="key down"></i>${labels().down}</span><span><i class="key gap"></i>${labels().unknown}</span></div>
     </section>`:''}
     ${!items.length && !history.length && !data.bandwidth?`<p>${t('موردی انتخاب نشده است.','No items selected.')}</p>`:''}`;
+  if (routes.length) initMap(data);
   updateBandwidth(data);
-  if (routes.length) {
-    $('motion').onclick = () => { paused = !paused; motion(); };
-    initMap();
-  }
-  for (const button of root.querySelectorAll('[data-period]')) {
-    button.onclick = () => { period = Number(button.dataset.period); refresh(); };
-    if (focused.dataset.period===button.dataset.period) button.focus({preventScroll:true});
-  }
-  if (focused.id==='motion') $('motion')?.focus({preventScroll:true});
+  lastShell = shellSignature(data);
+  if (focusPeriod) root.querySelector(`[data-period="${CSS.escape(focusPeriod)}"]`)?.focus({preventScroll:true});
+  else if (focusMotion) $('motion')?.focus({preventScroll:true});
 }
-
+function updateStatus(data) {
+  const summary = root.querySelector('[data-summary]');
+  if (summary) summary.innerHTML = summaryInner(data);
+  const plain = root.querySelector('[data-plain]');
+  if (plain) plain.innerHTML = grouped(data.items.filter(item=>!item.destination), rows=>rows.map(item=>service(item)).join(''));
+  const focusPeriod = document.activeElement?.dataset?.period;
+  const segment = root.querySelector('[data-history-panel] .segment');
+  if (segment) segment.innerHTML = periodButtons(data);
+  const history = root.querySelector('[data-history]');
+  if (history) history.innerHTML = historyMarkup(data);
+  if (focusPeriod) root.querySelector(`[data-period="${CSS.escape(focusPeriod)}"]`)?.focus({preventScroll:true});
+  syncMap(data);
+  updateBandwidth(data);
+  lastShell = shellSignature(data);
+}
 function clearStatus(message) {
   stopMap();
   snapshot = null;
+  lastShell = null;
   document.title = 'Pulse';
   root.replaceChildren(document.createElement('p'));
   root.firstChild.textContent = message;
@@ -435,10 +709,8 @@ async function refresh() {
     const {data} = await response.json();
     if (current!==sequence) return;
     language ??= data.language;
-    // Numeric updates should not rebuild the animated routes or reset focus.
-    const structure = (key,value) => ['rates','destination_rates','partial'].includes(key) ? undefined : value;
-    if (JSON.stringify(snapshot,structure)!==JSON.stringify(data,structure)) renderStatus(root,data);
-    else updateBandwidth(data);
+    if (!snapshot || !lastShell || root.querySelector('[data-summary]') === null || shellSignature(data) !== lastShell) renderStatus(root,data);
+    else updateStatus(data);
     snapshot = data;
   } catch {
     if (current!==sequence) return;
@@ -448,6 +720,21 @@ async function refresh() {
   }
   timer = setTimeout(refresh,5000);
 }
+root.addEventListener('click', e => {
+  const periodButton = e.target.closest('[data-period]');
+  if (periodButton) {
+    const next = Number(periodButton.dataset.period);
+    if (next === period) return;
+    period = next;
+    for (const button of root.querySelectorAll('[data-period]')) button.setAttribute('aria-pressed', String(Number(button.dataset.period) === period));
+    refresh();
+    return;
+  }
+  if (e.target.closest('#motion')) {
+    paused = !paused;
+    motion();
+  }
+});
 $('language').onclick = () => {
   language = t('en','fa');
   if (snapshot) renderStatus(root,snapshot);

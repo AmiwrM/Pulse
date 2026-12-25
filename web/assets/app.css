@@ -244,6 +244,7 @@ img, svg, canvas { display: block; }
 .status-admin .sp-group, #status-editor { min-width: 0; display: grid; gap: 16px; }
 .status-admin .sp-color-field { grid-column: 1 / -1; gap: 7px; }
 @media (min-width: 680px) { .status-admin .sp-color-field { grid-column: span 2; } }
+.status-admin .sp-colors .sp-color-field { grid-column: auto; }
 .status-admin .sp-color-label { font-size: 10.5px; color: var(--muted); font-weight: 500; }
 .status-admin .sp-color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
 .status-admin .sp-palette { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
