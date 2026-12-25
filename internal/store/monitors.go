@@ -452,6 +452,24 @@ func (s *Store) ListIncidents(limit int, activeOnly bool) ([]model.Incident, err
 	return out, rows.Err()
 }
 
+// RecordedIncidentMonitors returns monitors that have at least one recorded incident.
+func (s *Store) RecordedIncidentMonitors() (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT monitor_id FROM incidents`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CountActiveIncidents() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE ended_at=0`).Scan(&n)

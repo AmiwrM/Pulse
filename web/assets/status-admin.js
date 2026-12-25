@@ -440,6 +440,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       <section class="panel panel-pad sp-group">
         <h3>${t('نمایش روی صفحه','Page visibility')}</h3>
         ${switchField('show_page_latency',t('نمایش پینگ سرویس‌ها','Show service latency'),!layout.hide_latency)}
+        ${switchField('show_page_zoom',t('امکان زوم روی نقشه','Allow map zoom'),!layout.disable_zoom)}
         <div class="sp-grid sp-level-switches">
           ${levels.map(([key,label])=>switchField('show_traffic_label',label,!layout.hide_traffic_labels?.includes(key),key)).join('')}
         </div>
@@ -509,7 +510,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     const hours = control(ui,'hours').value.replace(/[۰-۹٠-٩]/g,d=>d.charCodeAt(0)&15).split(/[,،]/).map(s=>s.trim()).filter(Boolean).map(Number);
     if ((history.length && !hours.length) || hours.length>12 || new Set(hours).size!==hours.length || hours.some(h=>!Number.isInteger(h)||h<1||h>8760))
       throw Error(t('حداکثر ۱۲ بازهٔ متفاوت از ۱ تا ۸۷۶۰ ساعت وارد کنید.','Enter up to 12 distinct periods of 1–8760 hours.'));
-    return {...page,title:control(ui,'title').value,slug:control(ui,'slug').value,language:control(ui,'language').value,layout:{items,history,nodes,hours,traffic_agent_ids,show_destination_rates,hide_latency,hide_traffic_labels}};
+    return {...page,title:control(ui,'title').value,slug:control(ui,'slug').value,language:control(ui,'language').value,layout:{items,history,nodes,hours,traffic_agent_ids,show_destination_rates,disable_zoom:!control(ui,'show_page_zoom').checked,hide_latency,hide_traffic_labels}};
   }
   async function save(p,action) {
     const deleting = action==='delete', hiding = action==='unpublish';

@@ -16,6 +16,7 @@ type StatusLayout struct {
 	HideTrafficLabels    []string         `json:"hide_traffic_labels,omitempty"`
 	TrafficAgentIDs      []int64          `json:"traffic_agent_ids,omitempty"`
 	ShowDestinationRates bool             `json:"show_destination_rates,omitempty"`
+	DisableZoom          bool             `json:"disable_zoom,omitempty"`
 	Items                []StatusItem     `json:"items"`
 	Nodes                map[int64]string `json:"nodes"`
 	Hours                []int            `json:"hours"`

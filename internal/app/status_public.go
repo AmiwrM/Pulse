@@ -16,6 +16,7 @@ import (
 type publicStatus struct {
 	Bandwidth            *publicBandwidth   `json:"bandwidth,omitempty"`
 	ShowDestinationRates bool               `json:"show_destination_rates,omitempty"`
+	DisableZoom          bool               `json:"disable_zoom,omitempty"`
 	Title                string             `json:"title"`
 	Language             string             `json:"language"`
 	Summary              statusSummary      `json:"summary"`
@@ -39,6 +40,7 @@ type publicService struct {
 	Tags             []string     `json:"tags,omitempty"`
 	Color            string       `json:"color,omitempty"`
 	State            string       `json:"state"`
+	Incident         bool         `json:"incident,omitempty"`
 	ShowLatency      bool         `json:"show_latency,omitempty"`
 	Latency          *int64       `json:"latency_ms,omitempty"`
 	Via              *publicNode  `json:"via,omitempty"`
@@ -175,7 +177,9 @@ func statusItemColor(value *string, fallback string) string {
 func (a *App) statusLive(p *model.StatusPage, now int64) (publicStatus, error) {
 	out := publicStatus{Title: p.Title, Language: p.Language, Hours: p.Layout.Hours, Items: []publicService{}}
 	out.ShowDestinationRates = p.Layout.ShowDestinationRates
+	out.DisableZoom = p.Layout.DisableZoom
 	rates := map[int64]*statusRates{}
+	var incidentMonitors map[int64]bool
 	loadRates := func(id int64) (*statusRates, error) {
 		if r, ok := rates[id]; ok {
 			return r, nil
@@ -343,6 +347,15 @@ func (a *App) statusLive(p *model.StatusPage, now int64) (publicStatus, error) {
 					}
 				}
 			}
+		}
+		if service.State == "down" {
+			if incidentMonitors == nil {
+				incidentMonitors, err = a.db.RecordedIncidentMonitors()
+				if err != nil {
+					return out, err
+				}
+			}
+			service.Incident = incidentMonitors[item.MonitorID]
 		}
 		switch service.State {
 		case "up":

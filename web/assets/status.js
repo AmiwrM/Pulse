@@ -88,6 +88,8 @@ function stopMap() {
   stopLoop(rt);
   rt.observer?.disconnect();
   if (rt.wheelTimer) clearTimeout(rt.wheelTimer);
+  if (rt.dwellTimer) clearTimeout(rt.dwellTimer);
+  if (rt.touchPress) clearTimeout(rt.touchPress.timer);
 }
 
 function categoryBorder(color) {
@@ -106,7 +108,7 @@ function service(item, nodeKey, showRoute=false) {
     ? `<span class="service-route">${item.via ? `${text(item.via.label)}${arrow}` : ''}${text(item.destination.label)}</span>`
     : '';
   const meta = tags || route || (!nodeKey && item.state !== 'up');
-  const attrs = nodeKey ? ` data-node="${text(nodeKey)}" data-kind="source"` : '';
+  const attrs = nodeKey ? ` data-node="${text(nodeKey)}" data-kind="source" tabindex="0"` : '';
   return `<div${attrs} data-service class="node service-card ${item.state==='down'?'failure':item.state}"${categoryBorder(item.color)}>
     <div class="service-head"><i class="dot" title="${state}"></i><strong title="${label}">${label}</strong>
     ${item.show_latency ? `<bdi class="service-latency" title="${t('تأخیر آخرین تست','Latest check latency')}: ${latency}">${latency}</bdi>` : ''}</div>
@@ -128,7 +130,7 @@ function node(n, kind, color, destinationIndex, nodeKey) {
   const showRates = destinationIndex != null;
   const label = text(n.label);
   const showLevel = traffic && !n.hide_label;
-  return `<div class="node agent ${kind || ''} ${state}${showRates?' has-rates':''}"${categoryBorder(color)} data-node="${text(nodeKey || '')}" data-kind="${kind || ''}" data-traffic="${state}"><div><strong title="${label}">${label}</strong>
+  return `<div class="node agent ${kind || ''} ${state}${showRates?' has-rates':''}"${categoryBorder(color)} data-node="${text(nodeKey || '')}" data-kind="${kind || ''}" data-traffic="${state}"${nodeKey?' tabindex="0"':''}><div><strong title="${label}">${label}</strong>
     <small class="level${showLevel?'':' level-hidden'}"><span class="meter" aria-hidden="true">${meter}</span><span title="${showLevel?traffic:''}">${showLevel?traffic:''}</span></small>
     ${showRates?`<div class="destination-traffic rate-pair" data-destination-index="${destinationIndex}">${ratePair(true)}</div>`:''}
     </div>${icon('server')}</div>`;
@@ -189,10 +191,13 @@ const DOT_TRAVEL = [0,2.4,1.55,1];
 const DOT_MAX = 16;
 
 function graphModel(data) {
-  const sources = new Map(), vias = new Map(), dests = new Map(), edges = new Map();
+  const sources = new Map(), vias = new Map(), dests = new Map(), edges = new Map(), paths = new Map();
   (data.items || []).forEach((item, index) => {
     const sk = `s|${index}|${item.key ?? item.label}`;
-    sources.set(sk, {nodeKey:sk, item});
+    const off = item.state === 'down' && !!item.incident;
+    const path = {via:null, dest:null, edges:[]};
+    sources.set(sk, {nodeKey:sk, item, off});
+    paths.set(sk, path);
     if (!item.destination) return;
     let vk = null;
     if (item.via) {
@@ -201,11 +206,19 @@ function graphModel(data) {
     }
     const dk = item.destination.key != null ? `d|${item.destination.key}` : `d|${item.destination.label}`;
     if (!dests.has(dk)) dests.set(dk, {nodeKey:dk, node:item.destination, color:item.destination.color, ratesIndex:data.show_destination_rates ? index : null});
+    path.via = vk;
+    path.dest = dk;
     const add = (from, to, traffic) => {
       const key = `${from}>${to}`;
       const prev = edges.get(key);
-      if (prev) prev.traffic = traffic || prev.traffic;
-      else edges.set(key, {key, from, to, traffic: traffic || 'unknown'});
+      if (prev) {
+        prev.traffic = traffic || prev.traffic;
+        prev.off = prev.off && off;
+        prev.paths.push(sk);
+      } else {
+        edges.set(key, {key, from, to, traffic: traffic || 'unknown', off, paths:[sk]});
+      }
+      path.edges.push(key);
     };
     if (vk) {
       add(sk, vk, item.via.traffic);
@@ -214,7 +227,20 @@ function graphModel(data) {
       add(sk, dk, item.direct_traffic || item.destination.traffic);
     }
   });
-  return {sources, vias, dests, edges};
+  const incident = new Map();
+  for (const edge of edges.values()) {
+    for (const key of [edge.from, edge.to]) {
+      if (!incident.has(key)) incident.set(key, []);
+      incident.get(key).push(edge);
+    }
+  }
+  for (const group of [vias, dests]) {
+    for (const [key, entry] of group) {
+      const list = incident.get(key) || [];
+      entry.off = list.length > 0 && list.every(edge => edge.off);
+    }
+  }
+  return {sources, vias, dests, edges, paths};
 }
 function graphHTML(model) {
   const groups = new Map([['',[]]]);
@@ -240,7 +266,7 @@ function createEdge(rt, edge) {
   path.setAttribute('stroke-width', '1.6');
   g.appendChild(path);
   rt.paths.appendChild(g);
-  return {key:edge.key, from:edge.from, to:edge.to, g, path, geom:null, traffic:'unknown', speed:0, targetSpeed:0, visualSpeed:0, dots:[], isNew:true};
+  return {key:edge.key, from:edge.from, to:edge.to, g, path, geom:null, traffic:'unknown', off:false, speed:0, targetSpeed:0, visualSpeed:0, dots:[], isNew:true};
 }
 function pointAt(g, phase) {
   const pos = phase * (g.points.length - 1);
@@ -305,6 +331,41 @@ function syncEdgeDots(e) {
     if (!d.retire && d.visible && d.wait <= 0 && d.el.style.opacity !== '1') d.el.style.opacity = '1';
   }
 }
+function applyGraphFocus(rt) {
+  const model = rt.model;
+  if (!model) return;
+  const key = rt.focusKey || null;
+  const focusNodes = new Set(), focusEdges = new Set();
+  if (key) {
+    const source = model.sources.get(key), via = model.vias.get(key), dest = model.dests.get(key);
+    const ownOff = source ? source.off : (via ? via.off : dest?.off);
+    if (!ownOff) {
+      for (const [sk, path] of model.paths) {
+        const src = model.sources.get(sk);
+        if (!src || src.off) continue;
+        const match = source ? sk === key : via ? path.via === key : path.dest === key;
+        if (!match) continue;
+        focusNodes.add(sk);
+        if (path.via) focusNodes.add(path.via);
+        if (path.dest) focusNodes.add(path.dest);
+        for (const ek of path.edges) if (!model.edges.get(ek)?.off) focusEdges.add(ek);
+      }
+      if (source && !focusNodes.size) focusNodes.add(key);
+    }
+  }
+  const active = !!key && focusNodes.size > 0;
+  rt.graph.classList.toggle('has-focus', active);
+  rt.paths.classList.toggle('has-focus', active);
+  for (const [nodeKey, el] of rt.nodeEls) {
+    const source = model.sources.get(nodeKey), via = model.vias.get(nodeKey), dest = model.dests.get(nodeKey);
+    const off = source ? source.off : (via ? via.off : !!dest?.off);
+    el.classList.toggle('is-off', off);
+    el.classList.toggle('is-focus', active && focusNodes.has(nodeKey));
+  }
+  for (const [edgeKey, edge] of rt.edges) {
+    edge.g.classList.toggle('is-focus', active && focusEdges.has(edgeKey));
+  }
+}
 function layoutEdges(rt) {
   if (!rt?.model) return;
   const rtl = document.documentElement.dir === 'rtl';
@@ -336,7 +397,7 @@ function layoutEdges(rt) {
       const steps = Math.max(16, Math.ceil(len/6));
       e.geom = {d, len, points:Array.from({length:steps+1}, (_,i)=>e.path.getPointAtLength(len*i/steps))};
     }
-    updateFlow(e, edge.traffic);
+    updateFlow(e, edge.traffic, edge.off);
     if (paused) for (const dot of e.dots) {
       const p = pointAt(e.geom, dot.phase);
       dot.el.setAttribute('cx', p.x);
@@ -349,12 +410,15 @@ function layoutEdges(rt) {
       rt.edges.delete(key);
     }
   }
+  applyGraphFocus(rt);
 }
-function updateFlow(e, traffic) {
+function updateFlow(e, traffic, off = false) {
   e.traffic = traffic;
-  e.speed = level[traffic] || 0;
-  const len = e.geom.len;
-  e.targetSpeed = e.speed ? Math.min(len/DOT_MIN_TRAVEL[e.speed], Math.max(DOT_SPEED[e.speed], len / DOT_TRAVEL[e.speed])) : 0;
+  e.off = !!off;
+  e.g.classList.toggle('is-off', e.off);
+  e.speed = e.off ? 0 : (level[traffic] || 0);
+  const len = e.geom?.len || 0;
+  e.targetSpeed = e.speed && len ? Math.min(len/DOT_MIN_TRAVEL[e.speed], Math.max(DOT_SPEED[e.speed], len / DOT_TRAVEL[e.speed])) : 0;
   if (e.isNew) e.visualSpeed = e.targetSpeed;
   e.path.setAttribute('stroke-width', e.speed === 3 ? '2.3' : '1.6');
   syncEdgeDots(e);
@@ -408,6 +472,7 @@ function syncMap(data) {
     rt.graph.innerHTML = graphHTML(model);
     for (const el of rt.graph.querySelectorAll('[data-node]')) rt.nodeEls.set(el.dataset.node, el);
     if (rt.stage.clientWidth && rt.stage.clientHeight) layoutEdges(rt);
+    applyGraphFocus(rt);
   } else {
     const names = labels();
     for (const [key,{item}] of model.sources) {
@@ -436,10 +501,11 @@ function syncMap(data) {
       el.querySelectorAll('.meter i').forEach((bar,i)=>bar.classList.toggle('on',i<level[n.traffic]));
     }
     for (const [key,e] of rt.edges) {
-      const traffic = model.edges.get(key).traffic;
-      if (e.traffic !== traffic) updateFlow(e, traffic);
+      const next = model.edges.get(key);
+      if (next && (e.traffic !== next.traffic || e.off !== next.off)) updateFlow(e, next.traffic, next.off);
     }
     rt.model = model;
+    applyGraphFocus(rt);
   }
   motion();
 }
@@ -454,7 +520,7 @@ function applyMap(rt, animate) {
   canvas.style.transform = `translate3d(${mapState.x}px,${mapState.y}px,0) scale(${mapState.s})`;
   rt.map.classList.toggle('is-zoomed', mapState.s > 1.001);
   const zoomText = `${Math.round(mapState.s * 100)}%`;
-  if (rt.status && zoomText !== rt.zoomText) {
+  if (rt.status && rt.zoomEnabled && zoomText !== rt.zoomText) {
     rt.zoomText = zoomText;
     rt.status.textContent = zoomText;
   }
@@ -467,8 +533,10 @@ function initMap(data) {
   const graph = canvas.querySelector('[data-graph]');
   const paths = canvas.querySelector('#paths');
   const status = map.querySelector('[data-map-status]');
-  const rt = {map, stage, canvas, graph, paths, status, edges:new Map(), nodeEls:new Map(), raf:0, lastTs:0, observer:null, wheelTimer:0, zoomText:''};
+  const zoomEnabled = !data.disable_zoom;
+  const rt = {map, stage, canvas, graph, paths, status, edges:new Map(), nodeEls:new Map(), raf:0, lastTs:0, observer:null, wheelTimer:0, zoomText:'', zoomEnabled, focusKey:null, dwellKey:'', dwellTimer:0, touchPress:null};
   mapRuntime = rt;
+  if (!zoomEnabled) mapState = {x:0,y:0,s:1};
   const pointers = new Map();
   let drag = null, pinch = null;
   const localPoint = (clientX, clientY) => {
@@ -476,6 +544,7 @@ function initMap(data) {
     return {x: clientX - r.left, y: clientY - r.top};
   };
   const zoomAt = (next, cx, cy, animate) => {
+    if (!zoomEnabled) return;
     const s = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
     if (Math.abs(s - mapState.s) < .0005) return;
     const r = stage.getBoundingClientRect();
@@ -486,10 +555,12 @@ function initMap(data) {
     applyMap(rt, animate);
   };
   const reset = animate => {
+    if (!zoomEnabled) return;
     mapState = {x:0,y:0,s:1};
     applyMap(rt, animate);
   };
   map.addEventListener('click', e => {
+    if (!zoomEnabled) return;
     const btn = e.target.closest('[data-map-action]');
     if (!btn) return;
     const action = btn.dataset.mapAction;
@@ -498,7 +569,7 @@ function initMap(data) {
     else reset(true);
   });
   map.addEventListener('keydown', e => {
-    if (e.target.closest('button') || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!zoomEnabled || e.target.closest('button') || e.altKey || e.ctrlKey || e.metaKey) return;
     const pan = 48;
     let handled = true;
     switch (e.key) {
@@ -514,7 +585,7 @@ function initMap(data) {
     if (handled) e.preventDefault();
   });
   stage.addEventListener('wheel', e => {
-    if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if (!zoomEnabled || !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const unit = e.deltaMode === 1 ? .045 : e.deltaMode === 2 ? .5 : .0017;
     const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, mapState.s * Math.exp(-e.deltaY * unit)));
     if (Math.abs(next - mapState.s) < .0005) return;
@@ -532,7 +603,75 @@ function initMap(data) {
       canvas.style.transform = transform;
     }, 120);
   }, {passive:false});
+  const DWELL_MS = 3000;
+  const nodeFrom = target => target?.closest?.('[data-node]');
+  const cancelDwell = () => {
+    if (rt.dwellTimer) clearTimeout(rt.dwellTimer);
+    rt.dwellTimer = 0;
+    rt.dwellKey = '';
+  };
+  const clearFocus = key => {
+    if (!rt.focusKey || key && rt.focusKey !== key) return;
+    rt.focusKey = null;
+    applyGraphFocus(rt);
+  };
+  const startDwell = key => {
+    if (!key || rt.dwellKey === key) return;
+    cancelDwell();
+    rt.dwellKey = key;
+    rt.dwellTimer = setTimeout(() => {
+      rt.dwellTimer = 0;
+      if (mapRuntime !== rt || rt.dwellKey !== key || !rt.nodeEls.has(key)) return;
+      rt.focusKey = key;
+      applyGraphFocus(rt);
+    }, DWELL_MS);
+  };
+  const cancelTouch = () => {
+    const press = rt.touchPress;
+    if (!press) return;
+    clearTimeout(press.timer);
+    rt.touchPress = null;
+    clearFocus(press.key);
+  };
+  rt.graph.addEventListener('pointerover', e => {
+    if (e.pointerType && e.pointerType !== 'mouse') return;
+    const node = nodeFrom(e.target);
+    if (node && node !== nodeFrom(e.relatedTarget)) startDwell(node.dataset.node);
+  });
+  rt.graph.addEventListener('pointerout', e => {
+    if (e.pointerType && e.pointerType !== 'mouse') return;
+    const node = nodeFrom(e.target);
+    if (node && node !== nodeFrom(e.relatedTarget)) {
+      if (rt.dwellKey === node.dataset.node) cancelDwell();
+      clearFocus(node.dataset.node);
+    }
+  });
+  rt.graph.addEventListener('focusin', e => {
+    const node = nodeFrom(e.target);
+    if (node) startDwell(node.dataset.node);
+  });
+  rt.graph.addEventListener('focusout', e => {
+    const node = nodeFrom(e.target);
+    if (node && node !== nodeFrom(e.relatedTarget)) {
+      if (rt.dwellKey === node.dataset.node) cancelDwell();
+      clearFocus(node.dataset.node);
+    }
+  });
+  rt.graph.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') return;
+    const node = nodeFrom(e.target);
+    if (!node) return;
+    cancelTouch();
+    const press = {key:node.dataset.node, x:e.clientX, y:e.clientY, timer:0};
+    press.timer = setTimeout(() => {
+      if (rt.touchPress !== press || mapRuntime !== rt || !rt.nodeEls.has(press.key)) return;
+      rt.focusKey = press.key;
+      applyGraphFocus(rt);
+    }, DWELL_MS);
+    rt.touchPress = press;
+  });
   stage.addEventListener('pointerdown', e => {
+    if (!zoomEnabled) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     stage.setPointerCapture(e.pointerId);
@@ -551,6 +690,7 @@ function initMap(data) {
     }
   });
   stage.addEventListener('pointermove', e => {
+    if (rt.touchPress && Math.hypot(e.clientX - rt.touchPress.x, e.clientY - rt.touchPress.y) > 8) cancelTouch();
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, {x:e.clientX, y:e.clientY});
     if (pointers.size === 2 && pinch) {
@@ -569,6 +709,7 @@ function initMap(data) {
     }
   });
   const endPointer = e => {
+    cancelTouch();
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
@@ -650,7 +791,7 @@ function shellSignature(data) {
   const history = data.history || [];
   return JSON.stringify({
     lang: data.language, ui: language, title: data.title,
-    bandwidth: !!data.bandwidth, showDestinationRates: !!data.show_destination_rates,
+    bandwidth: !!data.bandwidth, showDestinationRates: !!data.show_destination_rates, disableZoom: !!data.disable_zoom,
     hours: data.hours || [],
     items: (data.items || []).map(i => [i.key, i.label, i.group, i.tags, i.color, i.show_latency,
       i.via && [i.via.key, i.via.label, i.via.color], i.destination && [i.destination.key, i.destination.label, i.destination.color]]),
@@ -667,6 +808,9 @@ function renderStatus(root, data) {
   theme();
   const routes = items.filter(item=>item.destination);
   const hasLatency = items.some(s=>s.show_latency);
+  const mapLabel = data.disable_zoom
+    ? t('نقشهٔ ترافیک','Traffic map')
+    : t('نقشهٔ ترافیک. برای جابه‌جایی بکشید یا از کلیدهای جهت‌دار و برای بزرگ‌نمایی از + و − استفاده کنید.','Traffic map. Drag or use arrow keys to pan, and plus or minus to zoom.');
   const focused = document.activeElement;
   const focusPeriod = focused?.dataset?.period;
   const focusMotion = focused?.id === 'motion';
@@ -680,7 +824,7 @@ function renderStatus(root, data) {
     ${routes.length ? `<section class="panel" data-map-panel data-collapse-panel="map">
       <div class="flex bar"><h2>${icon('activity')}${t('ترافیک شبکه','Network traffic')}</h2><div class="bar-actions"><button id="motion" type="button" class="square"></button>${collapseButton('map')}</div></div>
       <div class="panel-body" id="status-body-map" data-panel-body="map">
-        <div class="map" data-map tabindex="0" role="group" aria-label="${t('نقشهٔ ترافیک. برای جابه‌جایی بکشید یا از کلیدهای جهت‌دار و برای بزرگ‌نمایی از + و − استفاده کنید.','Traffic map. Drag or use arrow keys to pan, and plus or minus to zoom.')}">
+        <div class="map${data.disable_zoom?' is-static':''}" data-map tabindex="${data.disable_zoom?'-1':'0'}" role="group" aria-label="${mapLabel}">
           <div class="map-stage" data-map-stage>
             <div class="map-canvas" data-map-canvas>
               <svg id="paths" aria-hidden="true"></svg>
@@ -688,17 +832,17 @@ function renderStatus(root, data) {
               <div class="graph" data-graph></div>
             </div>
           </div>
-          <div class="map-controls" role="group" aria-label="${t('کنترل‌های نقشه','Map controls')}">
+          ${data.disable_zoom?'':`<div class="map-controls" role="group" aria-label="${t('کنترل‌های نقشه','Map controls')}">
             <button type="button" data-map-action="in" aria-label="${t('بزرگ‌نمایی نقشه','Zoom map in')}" title="${t('بزرگ‌نمایی','Zoom in')}">${icon('plus')}</button>
             <button type="button" data-map-action="out" aria-label="${t('کوچک‌نمایی نقشه','Zoom map out')}" title="${t('کوچک‌نمایی','Zoom out')}">${icon('minus')}</button>
             <button type="button" data-map-action="reset" aria-label="${t('بازنشانی نمای نقشه','Reset map view')}" title="${t('بازنشانی نما','Reset view')}">${icon('fit')}</button>
-          </div>
+          </div>`}
           <span class="sr" data-map-status role="status" aria-live="polite"></span>
         </div>
       </div>
     </section>`:''}
     ${items.length ? `<section class="panel" data-plain-panel data-collapse-panel="services">
-      <div class="bar"><h2>${t('سرویس‌ها','Services')}</h2>${collapseButton('services')}</div>
+      <div class="bar flex"><h2>${t('سرویس‌ها','Services')}</h2>${collapseButton('services')}</div>
       <div class="panel-body" id="status-body-services" data-panel-body="services"><div class="plain" data-plain>${grouped(items,rows=>rows.map(item=>service(item,null,true)).join(''))}</div></div>
     </section>`:''}
     ${hasLatency?`<p class="note" data-latency-note>${t('زمان کنار هر سرویس، تأخیری است که پالس در آخرین تست اندازه گرفته است.','Latency is measured by Pulse during its latest check.')}</p>`:''}

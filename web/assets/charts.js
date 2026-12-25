@@ -1,5 +1,5 @@
 /* Pulse charts — tiny dependency-free canvas charts with hover tooltips. */
-import { getLang, latinize as fa } from './i18n.js?v=42';
+import { getLang, latinize as fa } from './i18n.js?v=43';
 
 const isEN = () => getLang() === 'en';
 const formatterCache = {};

@@ -336,6 +336,41 @@ func TestStatusLiveCacheSharedAcrossPeriods(t *testing.T) {
 	}
 }
 
+func TestStatusRecordedIncidentAndZoomSetting(t *testing.T) {
+	a, dest, _ := newLinkTestApp(t)
+	now := nowUnix()
+	m := model.Monitor{Name: "Down", Type: "http", Enabled: true, Interval: 60}
+	if err := a.db.CreateMonitor(&m); err != nil {
+		t.Fatal(err)
+	}
+	m.Status, m.DownSince, m.ConsecutiveFails = "down", now-30, 2
+	if err := a.db.CommitCheck(&m, &model.Check{At: now, OK: false, Status: "down", Error: "timeout"}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	noIncident := model.Monitor{Name: "No incident", Type: "http", Enabled: true, Interval: 60}
+	if err := a.db.CreateMonitor(&noIncident); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.CommitCheck(&noIncident, &model.Check{At: now, OK: false}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	p := &model.StatusPage{Layout: model.StatusLayout{
+		DisableZoom: true,
+		Nodes:       map[int64]string{dest.ID: "Destination"},
+		Items: []model.StatusItem{
+			{Label: "Down", MonitorID: m.ID, SourceRevision: m.SourceRevision, DestinationID: dest.ID},
+			{Label: "No incident", MonitorID: noIncident.ID, SourceRevision: noIncident.SourceRevision, DestinationID: dest.ID},
+		},
+	}}
+	snap, err := a.statusSnapshot(p, 0, now)
+	if err != nil || len(snap.Items) != 2 || snap.Items[0].State != "down" || !snap.Items[0].Incident || !snap.DisableZoom {
+		t.Fatalf("down incident or zoom option missing: %+v %v", snap, err)
+	}
+	if snap.Items[1].State != "down" || snap.Items[1].Incident {
+		t.Fatalf("down monitor without a recorded incident was marked: %+v", snap.Items[1])
+	}
+}
+
 func TestStatusSharedPathsAndTrafficSplit(t *testing.T) {
 	a, dest, _ := newLinkTestApp(t)
 	via, _, err := a.db.CreateAgent("via")
