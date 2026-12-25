@@ -42,6 +42,7 @@ h1,h2,p{margin:0}h1{font-size:23px;font-weight:750}h2{font-size:16px}
 .map-controls button:active{transform:scale(.92)}
 .map-controls button svg{width:15px;height:15px}
 #paths{direction:ltr;position:absolute;inset:0;width:100%;height:100%;z-index:-1;overflow:visible}
+#paths path{transition:stroke-width .25s ease}
 #paths .particle{pointer-events:none;transition:opacity .18s ease}
 @media(prefers-reduced-motion:reduce){.map-canvas.is-animating{transition:none}.map-controls button{transition:none}}
 .row{display:grid;grid-template-columns:27% 24% 25%;justify-content:space-between;align-items:center}
@@ -122,6 +123,8 @@ main{overflow-wrap:anywhere;padding-bottom:24px}
 .service-head .service-latency{margin:0;color:var(--ping);font-size:11px;font-weight:650;line-height:1.3;font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
 .service-meta{margin-inline-start:14px}
 .service-meta:not(:has(> .sr:only-child)){margin-top:9px}
+.service-route{display:inline-block;max-width:100%;margin-inline-start:5px;padding:0 6px;border:1px solid var(--border);border-radius:5px;font-size:10px;line-height:1.7;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.service-meta .category{display:inline-flex;vertical-align:middle}
 .plain{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:10px;padding:15px}
 .map h3,.plain h3{grid-column:1/-1;margin:15px 0 7px;font-size:14px}
 .plain .node{min-height:48px}

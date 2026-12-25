@@ -1,14 +1,14 @@
 /* Pulse PWA service worker */
-const VERSION = 'pulse-v1.12.0-beta.3-39';
+const VERSION = 'pulse-v1.12.0-beta.4-40';
 const SHELL = [
   '/',
   '/index.html',
-  '/assets/app.css?v=39',
-  '/assets/app.js?v=39',
-  '/assets/status-admin.js?v=39',
-  '/assets/charts.js?v=39',
-  '/assets/i18n.js?v=39',
-  '/assets/lang-boot.js?v=39',
+  '/assets/app.css?v=40',
+  '/assets/app.js?v=40',
+  '/assets/status-admin.js?v=40',
+  '/assets/charts.js?v=40',
+  '/assets/i18n.js?v=40',
+  '/assets/lang-boot.js?v=40',
   '/fonts/Vazirmatn-Variable.woff2',
   '/icons/icon.svg',
   '/icons/icon-192.png',

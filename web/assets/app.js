@@ -1,9 +1,9 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=39';
-import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=39';
-import { renderStatusAdmin } from './status-admin.js?v=39';
+import { lineChart, sparkline } from './charts.js?v=40';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=40';
+import { renderStatusAdmin } from './status-admin.js?v=40';
 
 initI18n();
 
@@ -856,7 +856,7 @@ const VIEW_META = {
   'status-pages': { title: 'صفحه‌های وضعیت', crumb: 'پایش', sub: 'مدیریت دسترسی عمومی', icon: 'globe' },
   incidents: { title: 'رخدادها', crumb: 'پایش', sub: 'تاریخچه قطعی و بازیابی', icon: 'alert' },
   servers: { title: 'سرورها', crumb: 'زیرساخت', sub: 'ایجنت‌ها و منابع', icon: 'agent' },
-  rules: { title: 'قوانین', crumb: 'اتوماسیون', sub: 'موتور هوشمند هشدار', icon: 'sliders' },
+  rules: { title: 'قوانین', crumb: 'اتوماسیون', sub: 'مدیریت هشدارها', icon: 'sliders' },
   cloudflare: { title: 'کلادفلر', crumb: 'اتوماسیون', sub: 'DNS و سوییچ خودکار', icon: 'cloud' },
   notifications: { title: 'اعلان‌ها', crumb: 'ارتباط', sub: 'کانال‌ها و سابقه ارسال', icon: 'bell' },
   logs: { title: 'لاگ‌ها', crumb: 'سیستم', sub: 'رویدادها و خطاهای همهٔ بخش‌ها', icon: 'terminal' },
@@ -2002,7 +2002,7 @@ function renderRules() {
       <div class="banner-body"><b>موتور قوانین</b><p>هر قانون تعیین می‌کند چه رویدادی، چه زمانی و از طریق کدام کانال اطلاع داده شود. کانال‌ها را در صفحه <a href="#/notifications" style="color:var(--link-text)">اعلان‌ها</a> پیکربندی کنید.</p></div>
       <button class="btn btn-primary btn-sm" type="button" data-action="new-rule">${icon('plus')} قانون جدید</button>
     </div>
-    <div class="section-head"><div><h2><span class="dot-mark"></span> قوانین فعال</h2><p>${num(rules.filter((r) => r.enabled).length)} قانون فعال از ${num(rules.length)}</p></div><div class="head-actions"><span class="chip">${icon('clock')} زمان‌بندی هوشمند</span></div></div>
+    <div class="section-head"><div><h2><span class="dot-mark"></span> قوانین فعال</h2><p>${num(rules.filter((r) => r.enabled).length)} قانون فعال از ${num(rules.length)}</p></div><div class="head-actions"><span class="chip">${icon('clock')} زمان‌بندی</span></div></div>
     ${rules.length ? `<div class="rule-grid">${rules.slice().sort((a, b) => b.enabled - a.enabled || a.id - b.id).map((r) => {
       const t = TRIGGERS[r.trigger] || { label: r.trigger, icon: 'sliders', tone: '' };
       const scope = r.monitor_id ? (monitorName(r.monitor_id) || 'مانیتور حذف‌شده') : 'همه مانیتورها';
@@ -2268,7 +2268,7 @@ function renderNotifications() {
   const notifyLang = s.notify_language === 'en' ? 'en' : 'fa';
   const defaultBody = notifyLang === 'en' ? DEFAULT_NOTIFY_BODY_EN : DEFAULT_NOTIFY_BODY;
   $('#view').innerHTML = `
-    <div class="banner"><div class="banner-ico">${icon('bell')}</div><div class="banner-body"><b>هوشمند خبردار شوید</b><p>اعلان‌ها بر اساس <a href="#/rules" style="color:var(--link-text)">قوانین</a> ارسال می‌شوند؛ قطعی‌ها، بازیابی، انقضای SSL، منابع بالا و اختلاف DNS. ساعات سکوت را هم می‌توانید تنظیم کنید.</p></div></div>
+    <div class="banner"><div class="banner-ico">${icon('bell')}</div><div class="banner-body"><b>اعلان‌ها را تنظیم کنید</b><p>اعلان‌ها بر اساس <a href="#/rules" style="color:var(--link-text)">قوانین</a> ارسال می‌شوند؛ قطعی‌ها، بازیابی، انقضای SSL، منابع بالا و اختلاف DNS. ساعات سکوت را هم می‌توانید تنظیم کنید.</p></div></div>
     <div class="notif-grid">
       <form class="panel channel-card" data-form="telegram">
         <div class="channel-head"><div class="channel-ico tg">${icon('send')}</div><div class="channel-title"><b>تلگرام</b><span>پیام مستقیم از ربات</span></div><span class="channel-status ${telegramOn && telegramConfigured ? 'on' : ''}"></span></div>

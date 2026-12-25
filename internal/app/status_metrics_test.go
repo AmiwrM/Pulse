@@ -145,6 +145,30 @@ func TestStatusHistoryPercentUsesSelectedRange(t *testing.T) {
 	}
 }
 
+func TestStatusSnapshotPercentPerPeriod(t *testing.T) {
+	a, _, _ := newLinkTestApp(t)
+	m := model.Monitor{Type: "http", Interval: 60, Enabled: true}
+	if err := a.db.CreateMonitor(&m); err != nil {
+		t.Fatal(err)
+	}
+	now := nowUnix()
+	for _, c := range []model.Check{{At: now - 120, OK: true}, {At: now - 60, OK: true}, {At: now - 2*86400, OK: false}} {
+		if err := a.db.CommitCheck(&m, &c, false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &model.StatusPage{ID: 77, Revision: 1, Layout: model.StatusLayout{
+		Hours:   []int{24, 168},
+		History: []model.StatusHistory{{MonitorID: m.ID, SourceRevision: m.SourceRevision}},
+	}}
+	for hours, want := range map[int]float64{24: 100, 168: 200.0 / 3} {
+		snap, err := a.statusSnapshot(p, hours, now)
+		if err != nil || len(snap.History) != 1 || snap.History[0].Percent == nil || math.Abs(*snap.History[0].Percent-want) > 1e-9 {
+			t.Fatalf("%dh: got %+v (%v), want %.2f", hours, snap.History, err, want)
+		}
+	}
+}
+
 func TestStatusHistoryUsesNewerCheckImmediately(t *testing.T) {
 	a, _, _ := newLinkTestApp(t)
 	m := model.Monitor{Type: "http", Interval: 60, Enabled: true}

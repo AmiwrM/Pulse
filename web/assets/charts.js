@@ -1,5 +1,5 @@
 /* Pulse charts — tiny dependency-free canvas charts with hover tooltips. */
-import { getLang, latinize as fa } from './i18n.js?v=39';
+import { getLang, latinize as fa } from './i18n.js?v=40';
 
 const isEN = () => getLang() === 'en';
 const formatterCache = {};
@@ -155,16 +155,12 @@ export function lineChart(canvas, options = {}) {
     series.forEach((s) => {
       const pts = s.points.map((p) => ({ x: X(p.x), y: Y(p.y), rawX: p.x, rawY: p.y }));
       if (s.fill) {
-        const grad = ctx.createLinearGradient(0, axis.t, 0, axis.t + ch);
-        grad.addColorStop(0, hexA(s.color, 0.22));
-        grad.addColorStop(0.65, hexA(s.color, 0.05));
-        grad.addColorStop(1, hexA(s.color, 0));
         ctx.beginPath();
         smoothPath(ctx, pts);
         ctx.lineTo(pts[pts.length - 1].x, axis.t + ch);
         ctx.lineTo(pts[0].x, axis.t + ch);
         ctx.closePath();
-        ctx.fillStyle = grad;
+        ctx.fillStyle = hexA(s.color, 0.06);
         ctx.fill();
       }
       ctx.beginPath();
@@ -173,10 +169,7 @@ export function lineChart(canvas, options = {}) {
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.shadowColor = hexA(s.color, 0.35);
-      ctx.shadowBlur = 9;
       ctx.stroke();
-      ctx.shadowBlur = 0;
 
       if (pts.length === 1) {
         ctx.beginPath();
@@ -323,12 +316,9 @@ export function sparkline(canvas, values, color = '#38bdf8') {
     ctx.stroke();
     const last = pts[pts.length - 1];
     ctx.beginPath();
-    ctx.arc(last.x, last.y, 2, 0, Math.PI * 2);
+    ctx.arc(last.x, last.y, 2.2, 0, Math.PI * 2);
     ctx.fillStyle = color;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 6;
     ctx.fill();
-    ctx.shadowBlur = 0;
   });
 }
 

@@ -10,6 +10,9 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     for (const ms of ui.querySelectorAll('[data-multiselect].is-open')) {
       if (!ms.contains(e.target)) openMultiselect(ms, false);
     }
+    for (const picker of ui.querySelectorAll('[data-picker].is-open')) {
+      if (!picker.contains(e.target)) openPicker(picker, false);
+    }
   });
 
   const options = new Map(), histories = new Map(), agents = Object.entries(sources.agents);
@@ -134,24 +137,26 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
   function trafficPicker(agentMap, selectedIds) {
     const selected = new Set(selectedIds.map(String));
     const entries = [...agentMap];
-    return `<div class="sp-multiselect is-open" data-multiselect>
-      <div class="sp-ms-field">
-        <span class="sp-ms-search-icon" aria-hidden="true">${icon('search')}</span>
-        <input type="search" class="sp-ms-search" data-ms-search placeholder="${t('جستجوی ایجنت…','Search agents…')}" aria-label="${t('جستجوی ایجنت','Search agents')}" autocomplete="off" spellcheck="false">
-        <span class="sp-ms-badge" data-ms-badge aria-live="polite"></span>
-        <button type="button" class="sp-ms-toggle" data-ms-toggle aria-expanded="true" aria-label="${t('بستن فهرست ایجنت‌ها','Collapse agent list')}">${icon('chevronDown')}</button>
-      </div>
-      <div class="sp-ms-panel" data-ms-panel>
-        <div class="sp-ms-options" role="listbox" aria-multiselectable="true" aria-label="${t('ایجنت‌های ترافیک کل','Total traffic agents')}">
-          ${entries.map(([id,name])=>`<button type="button" class="sp-ms-option${selected.has(String(id))?' is-selected':''}" role="option" data-ms-option data-id="${esc(id)}" aria-selected="${selected.has(String(id))}">
-            <span class="sp-ms-mark" aria-hidden="true">${icon('plus')}${icon('check')}</span>
-            <span class="sp-ms-name">${esc(name)}</span>
-          </button>`).join('')}
-          <p class="sp-ms-empty" data-ms-empty hidden></p>
+    return `<div class="sp-multiselect" data-multiselect>
+      <div class="sp-ms-anchor">
+        <div class="sp-ms-field">
+          <span class="sp-ms-search-icon" aria-hidden="true">${icon('search')}</span>
+          <input type="search" class="sp-ms-search" data-ms-search placeholder="${t('جستجوی ایجنت…','Search agents…')}" aria-label="${t('جستجوی ایجنت','Search agents')}" autocomplete="off" spellcheck="false">
+          <span class="sp-ms-badge" data-ms-badge aria-live="polite"></span>
+          <button type="button" class="sp-ms-toggle" data-ms-toggle aria-expanded="false" aria-label="${t('باز کردن فهرست ایجنت‌ها','Open agent list')}" aria-haspopup="listbox">${icon('chevronDown')}</button>
         </div>
-        <div class="sp-ms-foot">
-          <button type="button" class="sp-ms-clear" data-ms-clear>${icon('trash')}<span>${t('پاک‌کردن همه','Clear all')}</span></button>
-          <span class="sp-ms-tally"><b data-ms-count>0</b> ${t('از','of')} ${entries.length} ${t('انتخاب شده','selected')}</span>
+        <div class="sp-ms-panel" data-ms-panel aria-hidden="true" inert>
+          <div class="sp-ms-options" role="listbox" aria-multiselectable="true" aria-label="${t('ایجنت‌های ترافیک کل','Total traffic agents')}">
+            ${entries.map(([id,name])=>`<button type="button" class="sp-ms-option${selected.has(String(id))?' is-selected':''}" role="option" data-ms-option data-id="${esc(id)}" aria-selected="${selected.has(String(id))}">
+              <span class="sp-ms-mark" aria-hidden="true">${icon('plus')}${icon('check')}</span>
+              <span class="sp-ms-name">${esc(name)}</span>
+            </button>`).join('')}
+            <p class="sp-ms-empty" data-ms-empty hidden></p>
+          </div>
+          <div class="sp-ms-foot">
+            <button type="button" class="sp-ms-clear" data-ms-clear>${icon('trash')}<span>${t('پاک‌کردن همه','Clear all')}</span></button>
+            <span class="sp-ms-tally"><b data-ms-count>0</b> ${t('از','of')} ${entries.length} ${t('انتخاب شده','selected')}</span>
+          </div>
         </div>
       </div>
       <div class="sp-ms-selected" data-ms-selected aria-live="polite"></div>
@@ -194,10 +199,94 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
   }
   function openMultiselect(ms, open) {
     const toggle = ms.querySelector('[data-ms-toggle]');
+    const panel = ms.querySelector('[data-ms-panel]');
     ms.classList.toggle('is-open', open);
-    ms.querySelector('[data-ms-panel]').hidden = !open;
+    panel.setAttribute('aria-hidden', String(!open));
+    panel.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', open ? t('بستن فهرست ایجنت‌ها','Collapse agent list') : t('باز کردن فهرست ایجنت‌ها','Open agent list'));
+    toggle.setAttribute('aria-label', open ? t('بستن فهرست ایجنت‌ها','Close agent list') : t('باز کردن فهرست ایجنت‌ها','Open agent list'));
+  }
+  function sourceLabel(key, history) {
+    return history ? histories.get(key) : options.get(key);
+  }
+  function sourcePicker(row, history) {
+    const key = sourceKey(row);
+    const label = sourceLabel(key, history);
+    const selected = key && label ? key : '';
+    return `<div class="field sp-picker-field">
+      <span class="sp-picker-label">${history?t('مانیتور یا ایجنت','Monitor or agent'):t('مانیتور یا کانفیگ','Monitor or configuration')}</span>
+      <div class="sp-picker" data-picker>
+        <button type="button" class="sp-picker-trigger" data-picker-toggle aria-haspopup="listbox" aria-expanded="false">
+          <span class="sp-picker-value${selected?'':' is-placeholder'}" data-picker-value>${esc(label || t('انتخاب کنید','Select'))}</span>
+          <span class="sp-picker-chevron" aria-hidden="true">${icon('chevronDown')}</span>
+        </button>
+        <input type="hidden" name="source" value="${esc(key)}">
+        <div class="sp-picker-panel" data-picker-panel aria-hidden="true" inert>
+          <div class="sp-picker-search"><span aria-hidden="true">${icon('search')}</span><input type="search" data-picker-search placeholder="${t('جستجو…','Search…')}" aria-label="${t('جستجو در فهرست','Search list')}" autocomplete="off" spellcheck="false"></div>
+          <div class="sp-picker-list" data-picker-list role="listbox">${pickerOptions(history, selected)}</div>
+          <p class="sp-picker-empty" data-picker-empty hidden>${t('موردی پیدا نشد.','Nothing found.')}</p>
+        </div>
+      </div>
+    </div>`;
+  }
+  function pickerOptions(history, selected) {
+    const option = (value, title, meta = '') => `<button type="button" class="sp-picker-option${value===selected?' is-selected':''}" role="option" data-picker-option data-value="${esc(value)}" aria-selected="${value===selected}">
+      <span class="sp-picker-option-main"><b>${esc(title)}</b>${meta?`<small>${esc(meta)}</small>`:''}</span>
+      <span class="sp-picker-check" aria-hidden="true">${icon('check')}</span>
+    </button>`;
+    const groups = [];
+    if (history) {
+      const monitorOptions = sources.monitors.map(m => option(`${m.id}:${m.revision}`, m.name, m.type));
+      groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${t('مانیتورها','Monitors')}</b><span>${monitorOptions.length}</span></div>${monitorOptions.join('')}</div>`);
+      const agentOptions = agents.map(([id,name]) => option(`a:${id}`, name, t('ایجنت','Agent')));
+      groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${t('ایجنت‌ها','Agents')}</b><span>${agentOptions.length}</span></div>${agentOptions.join('')}</div>`);
+      return groups.join('');
+    }
+    for (const m of sources.monitors) {
+      const base = `${m.id}:${m.revision}`;
+      if (m.type === 'proxy') {
+        const configs = m.configs.map(c => option(`${base}:${c.key}`, c.name || c.address, `${c.protocol}${c.address ? ' · ' + c.address : ''}${c.sni ? ' · SNI: ' + c.sni : ''}`));
+        groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${esc(m.name)}</b><span>${t('پروکسی','Proxy')}</span></div>${configs.length ? configs.join('') : `<p class="sp-picker-note">${t('هنوز کانفیگی از آخرین تست شناسایی نشده است.','No configuration has been identified from the latest check yet.')}</p>`}</div>`);
+      } else {
+        groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${esc(m.name)}</b><span>${esc(m.type || '')}</span></div>${option(base, m.name, m.group || m.type || '')}</div>`);
+      }
+    }
+    return groups.join('');
+  }
+  function openPicker(picker, open) {
+    picker.classList.toggle('is-open', open);
+    const panel = picker.querySelector('[data-picker-panel]');
+    const toggle = picker.querySelector('[data-picker-toggle]');
+    panel.setAttribute('aria-hidden', String(!open));
+    panel.inert = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (!open) picker.classList.remove('is-filtering');
+  }
+  function filterPicker(picker) {
+    const query = picker.querySelector('[data-picker-search]').value.trim().toLocaleLowerCase();
+    const empty = picker.querySelector('[data-picker-empty]');
+    if (!query) {
+      for (const group of picker.querySelectorAll('[data-picker-group]')) {
+        group.hidden = false;
+        for (const item of group.querySelectorAll('[data-picker-option]')) item.hidden = false;
+      }
+      empty.hidden = true;
+      return;
+    }
+    let visible = 0;
+    for (const group of picker.querySelectorAll('[data-picker-group]')) {
+      let groupVisible = 0;
+      for (const item of group.querySelectorAll('[data-picker-option]')) {
+        const match = item.textContent.toLocaleLowerCase().includes(query);
+        item.hidden = !match;
+        if (match) groupVisible++;
+      }
+      const note = group.querySelector('.sp-picker-note');
+      const headMatch = (group.querySelector('.sp-picker-group-head')?.textContent || '').toLocaleLowerCase().includes(query);
+      group.hidden = groupVisible === 0 && !(note && headMatch);
+      visible += groupVisible;
+    }
+    empty.hidden = visible > 0 || !!picker.querySelector('[data-picker-group]:not([hidden]) .sp-picker-note');
   }
   const agentName = id => sources.agents[id] || t('ایجنت حذف‌شده','Removed agent');
   const nodeDisplayName = id => names?.[id] || agentName(id);
@@ -236,7 +325,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         <div class="sp-card-section">
           <div class="sp-card-section-title">${history?t('منبع سابقه','History source'):t('سرویس','Service')}</div>
           <div class="sp-grid">
-            ${select(history?t('مانیتور یا ایجنت','Monitor or agent'):t('مانیتور یا کانفیگ','Monitor or configuration'),'source',choices,key)}
+            ${sourcePicker(row, history)}
             ${field(t('نام عمومی','Public name'),'label',row.label,`required maxlength="120" placeholder="${esc(t('مثلاً آلمان ۰۱','e.g. Germany 01'))}"`)}
             ${field(t('گروه (اختیاری)','Group (optional)'),'group',row.group,'maxlength="120"')}
             ${field(t('تگ‌های عمومی (حداکثر ۳ تگ، هرکدام ۱۲ نویسه)','Public tags (up to 3, 12 characters each)'),'tags',row.tags?.join(', '),'maxlength="80" placeholder="EU, Core"')}
@@ -264,8 +353,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
   }
   function liveRouteSummary(row, history) {
     if (history) {
-      const option = control(row,'source')?.selectedOptions?.[0];
-      return option && option.value ? option.textContent : t('منبع انتخاب نشده','No source selected');
+      return sourceLabel(control(row,'source')?.value, true) || t('منبع انتخاب نشده','No source selected');
     }
     const dest = control(row,'destination_id');
     const via = control(row,'via_id');
@@ -440,6 +528,13 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       openMultiselect(multiselect,true);
       return;
     }
+    const picker = e.target.closest('[data-picker]');
+    if (picker && e.target.matches('[data-picker-search]')) {
+      filterPicker(picker);
+      openPicker(picker, true);
+      picker.classList.toggle('is-filtering', !!e.target.value.trim());
+      return;
+    }
     const colorField = e.target.closest('.sp-color-field');
     if (colorField) {
       const row = colorField.closest('.sp-row');
@@ -486,6 +581,32 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     if (multiselect && e.target.matches('[data-ms-search]')) openMultiselect(multiselect,true);
   };
   ui.onkeydown = e => {
+    const picker = e.target.closest('[data-picker]');
+    if (picker) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        openPicker(picker, false);
+        picker.querySelector('[data-picker-toggle]')?.focus({preventScroll:true});
+        return;
+      }
+      const search = e.target.matches('[data-picker-search]');
+      if (search && e.key === 'Enter') {
+        e.preventDefault();
+        picker.querySelector('[data-picker-option]:not([hidden])')?.click();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const items = [...picker.querySelectorAll('[data-picker-option]:not([hidden])')];
+        if (!items.length) return;
+        e.preventDefault();
+        openPicker(picker, true);
+        const at = items.indexOf(document.activeElement);
+        const next = at < 0 ? (e.key === 'ArrowUp' ? items.length-1 : 0)
+          : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next].focus({preventScroll:true});
+      }
+      return;
+    }
     const multiselect = e.target.closest('[data-multiselect]');
     if (!multiselect) return;
     const search = e.target.matches('[data-ms-search]');
@@ -512,6 +633,44 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     }
   };
   ui.onclick = e => {
+    const picker = e.target.closest('[data-picker]');
+    if (picker) {
+      const toggle = e.target.closest('[data-picker-toggle]');
+      if (toggle) {
+        const open = !picker.classList.contains('is-open');
+        for (const other of ui.querySelectorAll('[data-picker].is-open')) if (other !== picker) openPicker(other, false);
+        openPicker(picker, open);
+        if (open) picker.querySelector('[data-picker-search]')?.focus({preventScroll:true});
+        return;
+      }
+      const option = e.target.closest('[data-picker-option]');
+      if (option) {
+        const row = picker.closest('.sp-row');
+        const value = option.dataset.value;
+        const input = control(row, 'source');
+        if (input) input.value = value;
+        const valueEl = picker.querySelector('[data-picker-value]');
+        valueEl.textContent = option.querySelector('b')?.textContent || '';
+        valueEl.classList.remove('is-placeholder');
+        for (const other of picker.querySelectorAll('[data-picker-option]')) {
+          const on = other === option;
+          other.classList.toggle('is-selected', on);
+          other.setAttribute('aria-selected', String(on));
+        }
+        openPicker(picker, false);
+        picker.classList.remove('is-filtering');
+        const search = picker.querySelector('[data-picker-search]');
+        if (search) { search.value = ''; filterPicker(picker); }
+        row.querySelector('.sp-card-warning')?.remove();
+        const consent = row.querySelector('.sp-consent');
+        if (consent) consent.innerHTML = proxyConsent(value, false);
+        syncNodes();
+        syncRowSummary(row);
+        picker.querySelector('[data-picker-toggle]')?.focus({preventScroll:true});
+        return;
+      }
+      return;
+    }
     const multiselect = e.target.closest('[data-multiselect]');
     if (multiselect) {
       const toggle = e.target.closest('[data-ms-toggle]');
