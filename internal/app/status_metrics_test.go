@@ -189,6 +189,16 @@ func TestStatusHistoryUsesNewerCheckImmediately(t *testing.T) {
 	if rows[0].Bars[0] != "mixed" || rows[0].BarCoverage[0] != 20 {
 		t.Fatalf("first interval: %s, %d%%, want mixed, 20%%", rows[0].Bars[0], rows[0].BarCoverage[0])
 	}
+	if rows[0].Percent == nil || math.Abs(*rows[0].Percent-100.0/7) > 1e-9 {
+		t.Fatal("expected 10 seconds up out of 70 observed seconds")
+	}
+	if err := a.db.CommitCheck(&m, &model.Check{At: start - 30, OK: true}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = a.statusHistory(p, 1, start+3600)
+	if err != nil || rows[0].Percent == nil || *rows[0].Percent != 40 {
+		t.Fatal("expected only 30 additional seconds inside the selected period", err)
+	}
 }
 
 func TestStatusRegularCoverage(t *testing.T) {

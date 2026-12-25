@@ -103,16 +103,12 @@ func (a *App) statusHistory(p *model.StatusPage, hours int, now int64) ([]status
 				interval := max(1, int64(m.Interval))
 				var previousAt int64
 				var previousOK bool
-				// Percentages count checks; bar coverage counts observed seconds.
-				err = a.db.StatusChecks(m.ID, h.SourceRevision, start, now, func(at int64, success bool) {
+				// A check just before the window may still cover its first seconds.
+				err = a.db.StatusChecks(m.ID, h.SourceRevision, start-interval, now, func(at int64, success bool) {
 					if previousAt != 0 {
 						counts.addSpan(previousAt, min(at, previousAt+interval), start, width, previousOK)
 					}
 					previousAt, previousOK = at, success
-					total++
-					if success {
-						ok++
-					}
 				})
 				if previousAt != 0 {
 					counts.addSpan(previousAt, min(now, previousAt+interval), start, width, previousOK)
@@ -123,10 +119,8 @@ func (a *App) statusHistory(p *model.StatusPage, hours int, now int64) ([]status
 			return nil, err
 		}
 		for i, n := range counts.total {
-			if h.AgentID != 0 {
-				ok += counts.up[i]
-				total += n
-			}
+			ok += counts.up[i]
+			total += n
 			observed := min(width, n)
 			covered += observed
 			row.BarCoverage[i] = int(observed * 100 / width)

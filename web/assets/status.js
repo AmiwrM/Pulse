@@ -52,7 +52,10 @@ const collapsed = new Set();
 
 function motion() {
   const button = $('motion');
-  if (button) control(button, paused ? 'play' : 'pause', paused ? t('ادامهٔ حرکت','Resume motion') : t('توقف حرکت','Pause motion'));
+  if (button && button.dataset.paused !== String(paused)) {
+    button.dataset.paused = String(paused);
+    control(button, paused ? 'play' : 'pause', paused ? t('ادامهٔ حرکت','Resume motion') : t('توقف حرکت','Pause motion'));
+  }
   const rt = mapRuntime;
   if (!rt) return;
   if (paused || document.hidden || collapsed.has('map')) stopLoop(rt);
@@ -102,12 +105,12 @@ function service(item, nodeKey, showRoute=false) {
   const route = showRoute && item.destination
     ? `<span class="service-route">${item.via ? `${text(item.via.label)}${arrow}` : ''}${text(item.destination.label)}</span>`
     : '';
-  const meta = tags || route || item.state !== 'up';
+  const meta = tags || route || (!nodeKey && item.state !== 'up');
   const attrs = nodeKey ? ` data-node="${text(nodeKey)}" data-kind="source"` : '';
   return `<div${attrs} data-service class="node service-card ${item.state==='down'?'failure':item.state}"${categoryBorder(item.color)}>
     <div class="service-head"><i class="dot" title="${state}"></i><strong title="${label}">${label}</strong>
     ${item.show_latency ? `<bdi class="service-latency" title="${t('تأخیر آخرین تست','Latest check latency')}: ${latency}">${latency}</bdi>` : ''}</div>
-    ${meta ? `<div class="service-meta">${tags}${route}<small class="${item.state==='up'?'sr':''}">${state}</small></div>` : `<small class="sr">${state}</small>`}
+    ${meta ? `<div class="service-meta">${tags}${route}<small class="${nodeKey || item.state==='up'?'sr':''}">${state}</small></div>` : `<small class="sr">${state}</small>`}
     </div>`;
 }
 function ratePair(compact) {
@@ -119,19 +122,19 @@ function ratePair(compact) {
 function node(n, kind, color, destinationIndex, nodeKey) {
   if (!n) return `<span class="direct">${t('مستقیم','Direct')}</span>`;
   const states = labels();
-  const state = ['light','normal','busy','unknown'].includes(n.traffic) ? n.traffic : '';
+  const state = ['light','normal','busy','unknown','idle'].includes(n.traffic) ? n.traffic : 'unknown';
   const traffic = state ? states[state] : '';
   const meter = [1,2,3].map(i=>`<i class="${(level[state] || 0)>=i?'on':''}"></i>`).join('');
   const showRates = destinationIndex != null;
   const label = text(n.label);
   const showLevel = traffic && !n.hide_label;
   return `<div class="node agent ${kind || ''} ${state}${showRates?' has-rates':''}"${categoryBorder(color)} data-node="${text(nodeKey || '')}" data-kind="${kind || ''}" data-traffic="${state}"><div><strong title="${label}">${label}</strong>
-    ${showLevel?`<small class="level"><span class="meter" aria-hidden="true">${meter}</span><span title="${traffic}">${traffic}</span></small>`:''}
+    <small class="level${showLevel?'':' level-hidden'}"><span class="meter" aria-hidden="true">${meter}</span><span title="${showLevel?traffic:''}">${showLevel?traffic:''}</span></small>
     ${showRates?`<div class="destination-traffic rate-pair" data-destination-index="${destinationIndex}">${ratePair(true)}</div>`:''}
     </div>${icon('server')}</div>`;
 }
 function updateBandwidth(data) {
-  if (!data.bandwidth) return;
+  if (!data.bandwidth && !data.show_destination_rates) return;
   const number = new Intl.NumberFormat(t('fa','en'), {maximumFractionDigits:1});
   const format = bytes => {
     if (bytes == null) return '—';
@@ -179,24 +182,25 @@ function grouped(items, render) {
 
 // ---- Connection graph ----
 const svgNS = 'http://www.w3.org/2000/svg';
-const DOT_SPACING = [0,120,56,28];
-const DOT_SPEED = [0,110,180,260];
-const DOT_TRAVEL = [0,3.2,2.0,1.25];
+const DOT_SPACING = [0,108,60,36];
+const DOT_SPEED = [0,155,245,360];
+const DOT_MIN_TRAVEL = [0,.65,.46,.32];
+const DOT_TRAVEL = [0,2.4,1.55,1];
 const DOT_MAX = 16;
 
 function graphModel(data) {
   const sources = new Map(), vias = new Map(), dests = new Map(), edges = new Map();
   (data.items || []).forEach((item, index) => {
-    if (!item.destination) return;
     const sk = `s|${index}|${item.key ?? item.label}`;
-    if (!sources.has(sk)) sources.set(sk, {nodeKey:sk, item});
+    sources.set(sk, {nodeKey:sk, item});
+    if (!item.destination) return;
     let vk = null;
     if (item.via) {
       vk = item.via.key != null ? `v|${item.via.key}` : `v|${item.via.label}`;
-      if (!vias.has(vk)) vias.set(vk, {nodeKey:vk, node:item.via, color:item.via.color || item.color});
+      if (!vias.has(vk)) vias.set(vk, {nodeKey:vk, node:item.via, color:item.via.color});
     }
     const dk = item.destination.key != null ? `d|${item.destination.key}` : `d|${item.destination.label}`;
-    if (!dests.has(dk)) dests.set(dk, {nodeKey:dk, node:item.destination, color:item.destination.color || item.color, ratesIndex:data.show_destination_rates ? index : null});
+    if (!dests.has(dk)) dests.set(dk, {nodeKey:dk, node:item.destination, color:item.destination.color, ratesIndex:data.show_destination_rates ? index : null});
     const add = (from, to, traffic) => {
       const key = `${from}>${to}`;
       const prev = edges.get(key);
@@ -212,7 +216,7 @@ function graphModel(data) {
   });
   return {sources, vias, dests, edges};
 }
-function graphHTML(model, data) {
+function graphHTML(model) {
   const groups = new Map([['',[]]]);
   for (const source of model.sources.values()) {
     const name = source.item.group || '';
@@ -227,40 +231,6 @@ function graphHTML(model, data) {
     <div class="graph-col vias" data-col="vias">${viaHTML}</div>
     <div class="graph-col destinations" data-col="destinations">${destHTML}</div>`;
 }
-function parseNode(html) {
-  const tpl = document.createElement('template');
-  tpl.innerHTML = html.trim();
-  return tpl.content.firstElementChild;
-}
-function patchNode(el, html) {
-  const fresh = parseNode(html);
-  if (!fresh) return;
-  const oldRates = new Map();
-  for (const bdi of el.querySelectorAll('.destination-traffic [data-rate]')) {
-    oldRates.set(bdi.dataset.rate, {text:bdi.textContent, title:bdi.title});
-  }
-  for (const bdi of fresh.querySelectorAll('.destination-traffic [data-rate]')) {
-    const old = oldRates.get(bdi.dataset.rate);
-    if (old) { bdi.textContent = old.text; bdi.title = old.title; }
-  }
-  if (el.className !== fresh.className) el.className = fresh.className;
-  for (const name of ['style','data-traffic','data-destination-index','title']) {
-    const value = fresh.getAttribute(name);
-    if (value == null) el.removeAttribute(name);
-    else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
-  }
-  if (el.innerHTML !== fresh.innerHTML) {
-    el.innerHTML = fresh.innerHTML;
-    for (const bdi of el.querySelectorAll('.destination-traffic [data-rate]')) {
-      const old = oldRates.get(bdi.dataset.rate);
-      if (old) { bdi.textContent = old.text; bdi.title = old.title; }
-    }
-  }
-}
-function localRect(el, box, scale) {
-  const r = el.getBoundingClientRect();
-  return {x:(r.left-box.left)/scale, y:(r.top-box.top)/scale, w:r.width/scale, h:r.height/scale};
-}
 function createEdge(rt, edge) {
   const g = document.createElementNS(svgNS, 'g');
   g.setAttribute('data-edge', edge.key);
@@ -272,20 +242,21 @@ function createEdge(rt, edge) {
   rt.paths.appendChild(g);
   return {key:edge.key, from:edge.from, to:edge.to, g, path, geom:null, traffic:'unknown', speed:0, targetSpeed:0, visualSpeed:0, dots:[], isNew:true};
 }
-function cubicPoint(g, p) {
-  const u = 1 - p, a = u*u*u, b = 3*u*u*p, c = 3*u*p*p, d = p*p*p;
-  return {x:a*g.x + b*g.mid + c*g.mid + d*g.X, y:a*g.y + b*g.y + c*g.Y + d*g.Y};
+function pointAt(g, phase) {
+  const pos = phase * (g.points.length - 1);
+  const i = Math.floor(pos), a = g.points[i], b = g.points[i+1] || a;
+  return {x:a.x+(b.x-a.x)*(pos-i), y:a.y+(b.y-a.y)*(pos-i)};
 }
 function desiredDots(e) {
   if (!e.speed || !e.geom) return 0;
-  return Math.max(1, Math.min(DOT_MAX, Math.round(Math.abs(e.geom.X - e.geom.x) / DOT_SPACING[e.speed])));
+  return Math.max(1, Math.min(DOT_MAX, Math.round(e.geom.len / DOT_SPACING[e.speed])));
 }
 function addDot(e, wait, phase = 0, visible = false) {
   const circle = document.createElementNS(svgNS, 'circle');
   circle.setAttribute('class', 'particle');
   circle.setAttribute('r', e.speed === 3 ? '3.2' : '2.6');
   circle.setAttribute('fill', 'var(--blue)');
-  const start = e.geom ? cubicPoint(e.geom, phase) : {x:0,y:0};
+  const start = pointAt(e.geom, phase);
   circle.setAttribute('cx', start.x.toFixed(2));
   circle.setAttribute('cy', start.y.toFixed(2));
   const still = paused || reduced.matches || document.hidden;
@@ -317,7 +288,7 @@ function syncEdgeDots(e) {
     for (let i = e.dots.length - 1; i >= 0 && count > want; i--) {
       const d = e.dots[i];
       if (d.retire) continue;
-      if (d.wait > 0) {
+      if (d.wait > 0 || paused || document.hidden) {
         d.el.remove();
         e.dots.splice(i, 1);
       } else {
@@ -338,7 +309,7 @@ function layoutEdges(rt) {
   if (!rt?.model) return;
   const rtl = document.documentElement.dir === 'rtl';
   const box = rt.canvas.getBoundingClientRect();
-  const scale = mapState.s || 1;
+  const scale = new DOMMatrix(getComputedStyle(rt.canvas).transform).a;
   const measure = el => {
     const r = el.getBoundingClientRect();
     return {left:(r.left-box.left)/scale, right:(r.right-box.left)/scale, top:(r.top-box.top)/scale, height:r.height/scale};
@@ -359,18 +330,18 @@ function layoutEdges(rt) {
     const mid = (x+X)/2;
     const d = `M${x} ${y} C${mid} ${y} ${mid} ${Y} ${X} ${Y}`;
     if (e.geom?.d !== d) {
-      e.geom = {x,y,X,Y,mid,d,len:Math.max(1,Math.hypot(X-x,Y-y))};
       e.path.setAttribute('d', d);
+      // Sample only on layout changes; phase represents distance, not Bézier time.
+      const len = Math.max(1, e.path.getTotalLength());
+      const steps = Math.max(16, Math.ceil(len/6));
+      e.geom = {d, len, points:Array.from({length:steps+1}, (_,i)=>e.path.getPointAtLength(len*i/steps))};
     }
-    e.traffic = edge.traffic || 'unknown';
-    e.speed = level[e.traffic] || 0;
-    const target = e.speed && e.geom ? Math.max(DOT_SPEED[e.speed], e.geom.len / DOT_TRAVEL[e.speed]) : 0;
-    e.targetSpeed = target;
-    if (e.isNew) e.visualSpeed = target;
-    if (e.path.getAttribute('stroke-width') !== (e.speed === 3 ? '2.3' : '1.6')) {
-      e.path.setAttribute('stroke-width', e.speed === 3 ? '2.3' : '1.6');
+    updateFlow(e, edge.traffic);
+    if (paused) for (const dot of e.dots) {
+      const p = pointAt(e.geom, dot.phase);
+      dot.el.setAttribute('cx', p.x);
+      dot.el.setAttribute('cy', p.y);
     }
-    syncEdgeDots(e);
   }
   for (const [key, e] of rt.edges) {
     if (!seen.has(key)) {
@@ -378,6 +349,15 @@ function layoutEdges(rt) {
       rt.edges.delete(key);
     }
   }
+}
+function updateFlow(e, traffic) {
+  e.traffic = traffic;
+  e.speed = level[traffic] || 0;
+  const len = e.geom.len;
+  e.targetSpeed = e.speed ? Math.min(len/DOT_MIN_TRAVEL[e.speed], Math.max(DOT_SPEED[e.speed], len / DOT_TRAVEL[e.speed])) : 0;
+  if (e.isNew) e.visualSpeed = e.targetSpeed;
+  e.path.setAttribute('stroke-width', e.speed === 3 ? '2.3' : '1.6');
+  syncEdgeDots(e);
 }
 function stepDots(rt, dt) {
   for (const e of rt.edges.values()) {
@@ -412,7 +392,7 @@ function stepDots(rt, dt) {
         }
         d.phase -= Math.floor(d.phase);
       }
-      const p = cubicPoint(e.geom, d.phase);
+      const p = pointAt(e.geom, d.phase);
       d.el.setAttribute('cx', p.x.toFixed(2));
       d.el.setAttribute('cy', p.y.toFixed(2));
     }
@@ -421,45 +401,45 @@ function stepDots(rt, dt) {
 function syncMap(data) {
   const rt = mapRuntime;
   if (!rt) return;
-  const visible = rt.stage.clientWidth > 0 && rt.stage.clientHeight > 0;
   const model = graphModel(data);
-  const box = visible ? rt.canvas.getBoundingClientRect() : null;
-  const scale = mapState.s || 1;
-  const oldRects = new Map();
-  if (visible) for (const [key, el] of rt.nodeEls) oldRects.set(key, localRect(el, box, scale));
-  const signature = `${[...model.sources.keys()].join(',')}|${[...model.vias.keys()].join(',')}|${[...model.dests.keys()].join(',')}|${[...model.edges.keys()].join(',')}`;
-  if (signature !== rt.signature || !rt.graph.firstElementChild) {
-    rt.graph.innerHTML = graphHTML(model, data);
-    rt.signature = signature;
-    rt.nodeEls = new Map();
+  // shellSignature rebuilds the map only when its structure changes.
+  if (!rt.model) {
+    rt.model = model;
+    rt.graph.innerHTML = graphHTML(model);
     for (const el of rt.graph.querySelectorAll('[data-node]')) rt.nodeEls.set(el.dataset.node, el);
+    if (rt.stage.clientWidth && rt.stage.clientHeight) layoutEdges(rt);
   } else {
-    const markup = new Map();
-    for (const source of model.sources.values()) markup.set(source.nodeKey, service(source.item, source.nodeKey));
-    for (const v of model.vias.values()) markup.set(v.nodeKey, node(v.node, 'via', v.color, null, v.nodeKey));
-    for (const d of model.dests.values()) markup.set(d.nodeKey, node(d.node, 'destination', d.color, d.ratesIndex, d.nodeKey));
-    for (const [key, html] of markup) {
+    const names = labels();
+    for (const [key,{item}] of model.sources) {
       const el = rt.nodeEls.get(key);
-      if (el) patchNode(el, html);
-    }
-  }
-  rt.model = model;
-  if (visible) {
-    layoutEdges(rt);
-    if (!reduced.matches) {
-      const nextBox = rt.canvas.getBoundingClientRect();
-      const nextScale = mapState.s || 1;
-      for (const [key, el] of rt.nodeEls) {
-        const old = oldRects.get(key);
-        if (!old) continue;
-        const now = localRect(el, nextBox, nextScale);
-        const dx = old.x - now.x, dy = old.y - now.y;
-        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-          el.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'translate(0,0)'}], {duration:340, easing:'cubic-bezier(.23,1,.32,1)'});
-        }
+      const old = rt.model.sources.get(key).item;
+      if (old.state !== item.state) {
+        el.className = `node service-card ${item.state==='down'?'failure':item.state}`;
+        el.querySelector('.dot').title = el.querySelector('.sr').textContent = names[item.state] || names.unknown;
+      }
+      if (item.show_latency && old.latency_ms !== item.latency_ms) {
+        const latency = el.querySelector('.service-latency');
+        latency.textContent = item.latency_ms == null ? '—' : `${item.latency_ms} ms`;
+        latency.title = `${t('تأخیر آخرین تست','Latest check latency')}: ${latency.textContent}`;
       }
     }
-    applyMap(rt, false);
+    for (const group of ['vias','dests']) for (const [key,{node:n}] of model[group]) {
+      const old = rt.model[group].get(key).node;
+      if (old.traffic === n.traffic && old.hide_label === n.hide_label) continue;
+      const el = rt.nodeEls.get(key);
+      el.classList.remove(el.dataset.traffic || 'unknown');
+      el.classList.add(n.traffic);
+      el.dataset.traffic = n.traffic;
+      const label = el.querySelector('.level>span:last-child');
+      label.title = label.textContent = n.hide_label ? '' : names[n.traffic] || '';
+      label.parentElement.classList.toggle('level-hidden', !label.textContent);
+      el.querySelectorAll('.meter i').forEach((bar,i)=>bar.classList.toggle('on',i<level[n.traffic]));
+    }
+    for (const [key,e] of rt.edges) {
+      const traffic = model.edges.get(key).traffic;
+      if (e.traffic !== traffic) updateFlow(e, traffic);
+    }
+    rt.model = model;
   }
   motion();
 }
@@ -487,7 +467,7 @@ function initMap(data) {
   const graph = canvas.querySelector('[data-graph]');
   const paths = canvas.querySelector('#paths');
   const status = map.querySelector('[data-map-status]');
-  const rt = {map, stage, canvas, graph, paths, status, edges:new Map(), nodeEls:new Map(), signature:'', raf:0, lastTs:0, observer:null, wheelTimer:0, zoomText:''};
+  const rt = {map, stage, canvas, graph, paths, status, edges:new Map(), nodeEls:new Map(), raf:0, lastTs:0, observer:null, wheelTimer:0, zoomText:''};
   mapRuntime = rt;
   const pointers = new Map();
   let drag = null, pinch = null;
@@ -613,7 +593,7 @@ function initMap(data) {
   syncMap(data);
 }
 
-function historyRow(row, timeRange) {
+function historyRow(row, timeRange, hours) {
   const names = labels();
   const percent = row.percent == null ? '—' : `${Number(row.percent.toFixed(2))}%`;
   const bars = row.bars.map((b,i)=>`<i class="${b==='unknown'?'missing':b==='mixed'?'issue':b}"
@@ -624,7 +604,7 @@ function historyRow(row, timeRange) {
       <span class="history-icon">${icon(isNode?'server':'activity')}</span>
       <div><strong>${text(row.label)}</strong><small>${isNode?t('نود','Node'):t('سرویس','Service')}</small>${tagsMarkup(row.tags)}</div>
     </div>
-    <div class="ticks" aria-hidden="true">${bars}</div><div class="value"><bdi>${percent}</bdi></div></div>`;
+    <div class="ticks" aria-hidden="true">${bars}</div><div class="value"><bdi>${percent}</bdi><small>${duration(hours)}</small></div></div>`;
 }
 function duration(h) {
   return h>24 && h%24===0 ? `${h/24} ${t('روز','days')}` : `${h} ${t('ساعت',h===1?'hour':'hours')}`;
@@ -634,7 +614,7 @@ function historyMarkup(data) {
   const step = data.period*3600000/(data.history[0]?.bars.length || 1);
   const start = (data.history_end-data.period*3600)*1000;
   const timeRange = i => Number.isFinite(start) ? date.formatRange(start+i*step,start+(i+1)*step) : '';
-  return grouped(data.history, rows=>rows.map(row=>historyRow(row,timeRange)).join(''));
+  return grouped(data.history, rows=>rows.map(row=>historyRow(row,timeRange,data.period)).join(''));
 }
 function periodButtons(data) {
   return data.hours.map(h=>`<button type="button" data-period="${h}" aria-pressed="${h===data.period}">${duration(h)}</button>`).join('');
@@ -674,7 +654,6 @@ function shellSignature(data) {
     hours: data.hours || [],
     items: (data.items || []).map(i => [i.key, i.label, i.group, i.tags, i.color, i.show_latency,
       i.via && [i.via.key, i.via.label, i.via.color], i.destination && [i.destination.key, i.destination.label, i.destination.color]]),
-    latencyNote: (data.items || []).some(i => i.latency_ms != null),
     history: history.map(h => [h.label, h.group, h.tags, h.color, h.kind]),
   });
 }
@@ -687,7 +666,7 @@ function renderStatus(root, data) {
   $('preview').textContent = preview ? t('پیش‌نمایش','Preview') : '';
   theme();
   const routes = items.filter(item=>item.destination);
-  const hasLatency = items.some(s=>s.latency_ms!=null);
+  const hasLatency = items.some(s=>s.show_latency);
   const focused = document.activeElement;
   const focusPeriod = focused?.dataset?.period;
   const focusMotion = focused?.id === 'motion';
@@ -716,7 +695,6 @@ function renderStatus(root, data) {
           </div>
           <span class="sr" data-map-status role="status" aria-live="polite"></span>
         </div>
-        <p class="note">${t('نقطه‌های بیشتر و سریع‌تر یعنی ترافیک بیشتر روی نود.','More dots moving faster indicate higher traffic on that node.')}</p>
       </div>
     </section>`:''}
     ${items.length ? `<section class="panel" data-plain-panel data-collapse-panel="services">
@@ -744,8 +722,10 @@ function updateStatus(data) {
   setHTML(root.querySelector('[data-summary]'), summaryInner(data));
   setHTML(root.querySelector('[data-plain]'), grouped(data.items, rows=>rows.map(item=>service(item,null,true)).join('')));
   const focusPeriod = document.activeElement?.dataset?.period;
-  setHTML(root.querySelector('[data-history-panel] .segment'), periodButtons(data));
-  setHTML(root.querySelector('[data-history]'), historyMarkup(data));
+  if (data.period !== snapshot.period || data.history_end !== snapshot.history_end) {
+    setHTML(root.querySelector('[data-history-panel] .segment'), periodButtons(data));
+    setHTML(root.querySelector('[data-history]'), historyMarkup(data));
+  }
   if (focusPeriod) root.querySelector(`[data-period="${CSS.escape(focusPeriod)}"]`)?.focus({preventScroll:true});
   syncMap(data);
   updateBandwidth(data);
@@ -753,6 +733,7 @@ function updateStatus(data) {
 }
 function clearStatus(message) {
   stopMap();
+  root.removeAttribute('data-stale');
   snapshot = null;
   lastShell = null;
   document.title = 'Pulse';
@@ -772,7 +753,7 @@ async function refresh() {
       cache:'no-store', credentials:preview?'same-origin':'omit', signal:request.signal
     });
     if (current!==sequence) return;
-    if (response.status===404 || response.status===401) {
+    if ([401,403,404].includes(response.status)) {
       clearStatus(t('صفحه در دسترس نیست.','Page unavailable.'));
       return;
     }
@@ -780,13 +761,20 @@ async function refresh() {
     if (!response.ok) throw new Error();
     const {data} = await response.json();
     if (current!==sequence) return;
+    period = data.period;
     language ??= data.language;
     if (!snapshot || !lastShell || root.querySelector('[data-summary]') === null || shellSignature(data) !== lastShell) renderStatus(root,data);
     else updateStatus(data);
     snapshot = data;
+    root.removeAttribute('data-stale');
+    root.querySelector('[data-history]')?.removeAttribute('aria-busy');
   } catch {
     if (current!==sequence) return;
-    clearStatus(t('دریافت وضعیت ناموفق بود. تلاش دوباره…','Unable to load status. Retrying…'));
+    if (!snapshot) clearStatus(t('دریافت وضعیت ناموفق بود. تلاش دوباره…','Unable to load status. Retrying…'));
+    else {
+      root.dataset.stale = t('به‌روزرسانی ناموفق بود؛ آخرین وضعیت دریافتی','Update failed · Last received status');
+      root.querySelector('[data-history]')?.removeAttribute('aria-busy');
+    }
   } finally {
     clearTimeout(timeout);
   }
@@ -806,7 +794,7 @@ root.addEventListener('click', e => {
     const next = Number(periodButton.dataset.period);
     if (next === period) return;
     period = next;
-    for (const button of root.querySelectorAll('[data-period]')) button.setAttribute('aria-pressed', String(Number(button.dataset.period) === period));
+    root.querySelector('[data-history]')?.setAttribute('aria-busy','true');
     refresh();
     return;
   }

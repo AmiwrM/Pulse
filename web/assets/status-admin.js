@@ -5,15 +5,27 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
   ui.className = 'status-admin';
   ui.dataset.noI18n = '';
   root.replaceChildren(ui);
-  document.addEventListener('pointerdown', e => {
-    if (!ui.isConnected) return;
+  function dismiss(e) {
     for (const ms of ui.querySelectorAll('[data-multiselect].is-open')) {
       if (!ms.contains(e.target)) openMultiselect(ms, false);
     }
     for (const picker of ui.querySelectorAll('[data-picker].is-open')) {
       if (!picker.contains(e.target)) openPicker(picker, false);
     }
+  }
+  ui.addEventListener('focusin', dismiss);
+  ui.addEventListener('focusout', e => {
+    if (e.relatedTarget && !ui.contains(e.relatedTarget)) dismiss({target:e.relatedTarget});
   });
+  const outside = new AbortController();
+  document.addEventListener('pointerdown', dismiss, {capture:true, signal:outside.signal});
+  const removal = new MutationObserver(() => {
+    if (!ui.isConnected) {
+      outside.abort();
+      removal.disconnect();
+    }
+  });
+  removal.observe(root, {childList:true});
 
   const options = new Map(), histories = new Map(), agents = Object.entries(sources.agents);
   for (const m of sources.monitors) {
@@ -145,7 +157,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
           <span class="sp-ms-badge" data-ms-badge aria-live="polite"></span>
           <button type="button" class="sp-ms-toggle" data-ms-toggle aria-expanded="false" aria-label="${t('باز کردن فهرست ایجنت‌ها','Open agent list')}" aria-haspopup="listbox">${icon('chevronDown')}</button>
         </div>
-        <div class="sp-ms-panel" data-ms-panel aria-hidden="true" inert>
+        <div class="sp-ms-panel" data-ms-panel aria-hidden="true" hidden inert>
           <div class="sp-ms-options" role="listbox" aria-multiselectable="true" aria-label="${t('ایجنت‌های ترافیک کل','Total traffic agents')}">
             ${entries.map(([id,name])=>`<button type="button" class="sp-ms-option${selected.has(String(id))?' is-selected':''}" role="option" data-ms-option data-id="${esc(id)}" aria-selected="${selected.has(String(id))}">
               <span class="sp-ms-mark" aria-hidden="true">${icon('plus')}${icon('check')}</span>
@@ -201,6 +213,11 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     const toggle = ms.querySelector('[data-ms-toggle]');
     const panel = ms.querySelector('[data-ms-panel]');
     ms.classList.toggle('is-open', open);
+    panel.hidden = !open;
+    if (!open) {
+      ms.querySelector('[data-ms-search]').value = '';
+      filterMultiselect(ms);
+    }
     panel.setAttribute('aria-hidden', String(!open));
     panel.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
@@ -221,7 +238,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
           <span class="sp-picker-chevron" aria-hidden="true">${icon('chevronDown')}</span>
         </button>
         <input type="hidden" name="source" value="${esc(key)}">
-        <div class="sp-picker-panel" data-picker-panel aria-hidden="true" inert>
+        <div class="sp-picker-panel" data-picker-panel aria-hidden="true" hidden inert>
           <div class="sp-picker-search"><span aria-hidden="true">${icon('search')}</span><input type="search" data-picker-search placeholder="${t('جستجو…','Search…')}" aria-label="${t('جستجو در فهرست','Search list')}" autocomplete="off" spellcheck="false"></div>
           <div class="sp-picker-list" data-picker-list role="listbox">${pickerOptions(history, selected)}</div>
           <p class="sp-picker-empty" data-picker-empty hidden>${t('موردی پیدا نشد.','Nothing found.')}</p>
@@ -246,7 +263,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       const base = `${m.id}:${m.revision}`;
       if (m.type === 'proxy') {
         const configs = m.configs.map(c => option(`${base}:${c.key}`, c.name || c.address, `${c.protocol}${c.address ? ' · ' + c.address : ''}${c.sni ? ' · SNI: ' + c.sni : ''}`));
-        groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${esc(m.name)}</b><span>${t('پروکسی','Proxy')}</span></div>${configs.length ? configs.join('') : `<p class="sp-picker-note">${t('هنوز کانفیگی از آخرین تست شناسایی نشده است.','No configuration has been identified from the latest check yet.')}</p>`}</div>`);
+        groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${esc(m.name)}</b><span>${t('پروکسی','Proxy')}</span></div>${configs.length ? configs.join('') : `<p class="sp-picker-note">${t('کانفیگ یکتایی در گزارش‌ها پیدا نشد.','No distinct configurations found in reports.')}</p>`}</div>`);
       } else {
         groups.push(`<div class="sp-picker-group" data-picker-group><div class="sp-picker-group-head"><b>${esc(m.name)}</b><span>${esc(m.type || '')}</span></div>${option(base, m.name, m.group || m.type || '')}</div>`);
       }
@@ -260,7 +277,12 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     panel.setAttribute('aria-hidden', String(!open));
     panel.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    if (!open) picker.classList.remove('is-filtering');
+    panel.hidden = !open;
+    if (!open) {
+      picker.classList.remove('is-filtering');
+      picker.querySelector('[data-picker-search]').value = '';
+      filterPicker(picker);
+    }
   }
   function filterPicker(picker) {
     const query = picker.querySelector('[data-picker-search]').value.trim().toLocaleLowerCase();
@@ -276,13 +298,13 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     let visible = 0;
     for (const group of picker.querySelectorAll('[data-picker-group]')) {
       let groupVisible = 0;
+      const headMatch = group.querySelector('.sp-picker-group-head').textContent.toLocaleLowerCase().includes(query);
       for (const item of group.querySelectorAll('[data-picker-option]')) {
-        const match = item.textContent.toLocaleLowerCase().includes(query);
+        const match = headMatch || item.textContent.toLocaleLowerCase().includes(query);
         item.hidden = !match;
         if (match) groupVisible++;
       }
       const note = group.querySelector('.sp-picker-note');
-      const headMatch = (group.querySelector('.sp-picker-group-head')?.textContent || '').toLocaleLowerCase().includes(query);
       group.hidden = groupVisible === 0 && !(note && headMatch);
       visible += groupVisible;
     }
@@ -423,7 +445,6 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         <div class="sp-grid sp-level-switches">
           ${levels.map(([key,label])=>switchField('show_traffic_label',label,!layout.hide_traffic_labels?.includes(key),key)).join('')}
         </div>
-        <p>${t('این سه کلید فقط برچسب و درجه‌نمای شلوغی را کنترل می‌کنند.','These three switches control the traffic labels and meters.')}</p>
       </section>
       <section class="panel panel-pad sp-group">
         <h3>${t('پهنای باند لحظه‌ای','Live bandwidth')}</h3>
@@ -434,15 +455,15 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         ${switchField('show_destination_rates',t('نمایش سرعت دریافت و ارسال کنار مقصدها','Show receive and send rates beside destinations'),layout.show_destination_rates)}
       </section>
       <section class="panel panel-pad sp-group sp-services-panel">
-        <div class="sp-line"><div><h3>${groupTitle(false)}</h3><p>${t('برای هر کانفیگ یک ردیف بسازید. ردیف‌ها را برای ویرایش باز کنید؛ فقط کانفیگ‌های قابل تشخیص در آخرین تست در فهرست می‌آیند. برای مسیر تونلی هر دو ایجنت را انتخاب کنید.','Add one row per configuration. Open a row to edit it; only distinct configurations from the latest check are listed. For a tunnel, select both agents.')}</p></div>${addButton(false)}</div>
+        <div class="sp-line"><div><h3>${groupTitle(false)}</h3><p>${t('برای مسیر تونلی، ایجنت میانی و مقصد را انتخاب کنید.','For a tunnel, select both the intermediate and destination agents.')}</p></div>${addButton(false)}</div>
         <div class="sp-stack" id="sp-services">${(layout.items||[]).map(row=>rowHTML(row,false)).join('')}</div>
       </section>
       <section class="panel panel-pad sp-group sp-nodes-panel">
-        <div class="sp-line"><div><h3>${t('نام‌های عمومی نودها','Public node names')}</h3><p>${t('این نام‌ها به‌جای نام داخلی ایجنت‌ها روی نقشه و صفحهٔ عمومی نمایش داده می‌شوند. نام هر ایجنت بین همهٔ مسیرهایی که از آن استفاده می‌کنند مشترک است.','These names appear on the map and public page instead of internal agent names. Each agent shares one public name across every route that uses it.')}</p></div></div>
+        <div class="sp-line"><div><h3>${t('نام‌های عمومی نودها','Public node names')}</h3><p>${t('نام عمومی هر نود در همهٔ مسیرها یکسان است.','Each node has one public name across all routes.')}</p></div></div>
         <div class="sp-names sp-nodes-grid"></div>
       </section>
       <section class="panel panel-pad sp-group sp-history-panel">
-        <div class="sp-line"><div><h3>${groupTitle(true)}</h3><p>${t('بازه‌های نمایش را به ساعت وارد کنید و ردیف‌های سابقه را برای ویرایش باز کنید.','Set display periods in hours and open history rows to edit them.')}</p></div>${addButton(true)}</div>
+        <div class="sp-line"><div><h3>${groupTitle(true)}</h3><p>${t('آپتایم از زمان دارای داده در هر بازه محاسبه می‌شود.','Uptime uses only observed time in each period.')}</p></div>${addButton(true)}</div>
         ${field(t('بازه‌ها به ساعت، با ویرگول جدا کنید (۲۴، ۱۶۸، ۷۲۰)','Periods in hours, separated by commas (24, 168, 720)'),'hours',(layout.hours||[24,168,720]).join(', '),'dir="ltr" maxlength="96"')}
         <div class="sp-stack" id="sp-history">${(layout.history||[]).map(row=>rowHTML(row,true)).join('')}</div>
       </section>
@@ -576,10 +597,10 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
       syncRowSummary(row);
     }
   };
-  ui.onfocusin = e => {
-    const multiselect = e.target.closest('[data-multiselect]');
-    if (multiselect && e.target.matches('[data-ms-search]')) openMultiselect(multiselect,true);
-  };
+  ui.addEventListener('invalid', e => {
+    const body = e.target.closest('.sp-card-body[hidden]');
+    if (body) body.closest('.sp-row').querySelector('[data-sp-toggle]').click();
+  }, true);
   ui.onkeydown = e => {
     const picker = e.target.closest('[data-picker]');
     if (picker) {
@@ -603,7 +624,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         const at = items.indexOf(document.activeElement);
         const next = at < 0 ? (e.key === 'ArrowUp' ? items.length-1 : 0)
           : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-        items[next].focus({preventScroll:true});
+        items[next].focus();
       }
       return;
     }
@@ -612,13 +633,14 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     const search = e.target.matches('[data-ms-search]');
     if (search && e.key === 'Enter') {
       e.preventDefault();
+      if (!multiselect.classList.contains('is-open')) return openMultiselect(multiselect,true);
       multiselect.querySelector('[data-ms-option]:not([hidden])')?.click();
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
       openMultiselect(multiselect,false);
-      multiselect.querySelector('[data-ms-search]')?.focus({preventScroll:true});
+      multiselect.querySelector('[data-ms-toggle]')?.focus({preventScroll:true});
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -650,7 +672,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         const input = control(row, 'source');
         if (input) input.value = value;
         const valueEl = picker.querySelector('[data-picker-value]');
-        valueEl.textContent = option.querySelector('b')?.textContent || '';
+        valueEl.textContent = sourceLabel(value, !!row.closest('#sp-history'));
         valueEl.classList.remove('is-placeholder');
         for (const other of picker.querySelectorAll('[data-picker-option]')) {
           const on = other === option;
@@ -658,9 +680,6 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
           other.setAttribute('aria-selected', String(on));
         }
         openPicker(picker, false);
-        picker.classList.remove('is-filtering');
-        const search = picker.querySelector('[data-picker-search]');
-        if (search) { search.value = ''; filterPicker(picker); }
         row.querySelector('.sp-card-warning')?.remove();
         const consent = row.querySelector('.sp-consent');
         if (consent) consent.innerHTML = proxyConsent(value, false);
@@ -673,6 +692,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
     }
     const multiselect = e.target.closest('[data-multiselect]');
     if (multiselect) {
+      if (e.target.matches('[data-ms-search]')) return openMultiselect(multiselect,true);
       const toggle = e.target.closest('[data-ms-toggle]');
       if (toggle) {
         const open = toggle.getAttribute('aria-expanded') !== 'true';
@@ -685,6 +705,8 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         const input = [...multiselect.querySelectorAll('input[name="traffic_agent_id"]')].find(el=>el.value===option.dataset.id);
         if (input) input.checked = !input.checked;
         syncMultiselect(multiselect);
+        openMultiselect(multiselect,false);
+        multiselect.querySelector('[data-ms-toggle]').focus({preventScroll:true});
         return;
       }
       const removeChip = e.target.closest('[data-ms-remove]');
@@ -700,7 +722,8 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         if (!clear.disabled) {
           for (const input of multiselect.querySelectorAll('input[name="traffic_agent_id"]')) input.checked = false;
           syncMultiselect(multiselect);
-          multiselect.querySelector('[data-ms-search]')?.focus({preventScroll:true});
+          openMultiselect(multiselect,false);
+          multiselect.querySelector('[data-ms-toggle]').focus({preventScroll:true});
         }
         return;
       }
@@ -759,7 +782,7 @@ export function renderStatusAdmin(root, { pages, sources, api, confirmAction, co
         added.classList.add('is-open');
         syncRowSummary(added);
         syncNodes();
-        control(added,'source').focus();
+        added.querySelector('[data-picker-toggle]').focus();
         added.scrollIntoView({block:'nearest'});
         break;
       }

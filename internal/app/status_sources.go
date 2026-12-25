@@ -49,6 +49,21 @@ func (a *App) statusCheck(m *model.Monitor) (model.Check, statusMeta, error) {
 	return c, meta, err
 }
 
+func (a *App) proxyChoices(m *model.Monitor) ([]checker.ProxyNode, error) {
+	raw, err := a.db.LatestProxyCatalog(m.ID, m.SourceRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var meta statusMeta
+	if json.Unmarshal(raw, &meta) != nil {
+		return nil, nil
+	}
+	return meta.Nodes, nil
+}
+
 func (a *App) handleStatusSources(w http.ResponseWriter, r *http.Request) {
 	monitors, err := a.db.ListMonitors()
 	if err != nil {
@@ -64,16 +79,16 @@ func (a *App) handleStatusSources(w http.ResponseWriter, r *http.Request) {
 	for _, m := range monitors {
 		options := []map[string]string{}
 		if m.Type == "proxy" {
-			_, meta, err := a.statusCheck(&m)
+			nodes, err := a.proxyChoices(&m)
 			if err != nil {
 				writeErr(w, 500, "خطای داخلی سرور")
 				return
 			}
 			counts := map[string]int{}
-			for _, n := range meta.Nodes {
+			for _, n := range nodes {
 				counts[statusConfigKey(n)]++
 			}
-			for _, n := range meta.Nodes {
+			for _, n := range nodes {
 				key := statusConfigKey(n)
 				if counts[key] == 1 {
 					options = append(options, map[string]string{"key": key, "name": n.Name, "address": n.Address, "protocol": n.Protocol, "sni": n.SNI})
@@ -146,11 +161,11 @@ func (a *App) validateStatusLayout(p *model.StatusPage) error {
 			return review
 		}
 		if m.Type == "proxy" {
-			_, meta, err := a.statusCheck(m)
+			nodes, err := a.proxyChoices(m)
 			if err != nil {
 				return review
 			}
-			if _, ok := resolveStatusConfig(meta.Nodes, item.ConfigKey); !ok {
+			if _, ok := resolveStatusConfig(nodes, item.ConfigKey); !ok {
 				return review
 			}
 		} else if item.ConfigKey != "" {

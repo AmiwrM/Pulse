@@ -18,8 +18,13 @@ button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
 @media(hover:hover) and (pointer:fine){button:hover{background:var(--tint);border-color:var(--wire)}}
 button svg,.glyph{width:18px;height:18px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 h1,h2,p{margin:0}h1{font-size:23px;font-weight:750}h2{font-size:16px}
-.summary{margin:25px 0 19px}
-.state{color:var(--ok);font-size:13px;font-weight:550}
+.summary{margin:25px 0 19px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,50%)}
+.state{color:var(--ok);font-size:13px;font-weight:550;min-width:0}
+.summary h1{overflow-wrap:anywhere}
+.summary .state{display:block;text-align:end;line-height:1.6;min-height:3.2em;align-content:center}
+.summary .state i{display:inline-block;margin-inline-end:7px}
+main[data-stale]::after{content:attr(data-stale);position:fixed;bottom:12px;inset-inline:5%;background:var(--paper);color:var(--warn);padding:8px;border:1px solid var(--border);text-align:center;z-index:5}
+.history[aria-busy=true]{opacity:.55}
 .state i,.dot{display:block;width:8px;height:8px;border-radius:50%;background:var(--ok);flex-shrink:0}
 .panel{background:var(--paper);border:1px solid var(--border);border-radius:14px;overflow:hidden;margin-bottom:18px}
 .bar{padding:14px 21px;border-bottom:1px solid var(--border)}
@@ -32,7 +37,7 @@ h1,h2,p{margin:0}h1{font-size:23px;font-weight:750}h2{font-size:16px}
 .map{position:relative;isolation:isolate;background:var(--paper)}
 .map-stage{position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
 .map.is-dragging .map-stage{cursor:grabbing}
-.map-canvas{position:relative;isolation:isolate;padding:54px 3% 20px;background-image:radial-gradient(var(--grid) .85px,transparent 1px);background-size:15px 15px;transform-origin:0 0}
+.map-canvas{position:relative;isolation:isolate;padding:54px 3% 20px;transform-origin:0 0}
 .map-canvas.is-animating{transition:transform .24s cubic-bezier(.23,1,.32,1)}
 .map-canvas.is-wheeling{transition:none}
 .map:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}
@@ -52,7 +57,8 @@ h1,h2,p{margin:0}h1{font-size:23px;font-weight:750}h2{font-size:16px}
 .node small,.tiny,.stat,footer{font-size:12px;color:var(--muted)}
 .node .glyph{color:var(--muted)}
 .node.agent{justify-content:space-between;gap:3px}
-.agent .level{gap:5px;line-height:1.5;margin-top:3px}
+.agent .level{gap:5px;line-height:1.5;margin-top:3px;min-height:1.5em;white-space:nowrap}
+.agent .level>span:last-child{overflow:hidden;text-overflow:ellipsis}
 .meter{display:flex;align-items:end;gap:2px;height:11px;direction:ltr}
 .meter i{width:3px;border-radius:1px;background:var(--grey)}
 .meter i:nth-child(1){height:4px}.meter i:nth-child(2){height:7px}.meter i:nth-child(3){height:10px}
@@ -147,7 +153,14 @@ main{overflow-wrap:anywhere;padding-bottom:24px}
 .traffic-heading{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px}
 .traffic-live{font-size:11px;font-weight:650;color:var(--ok);background:var(--tint);border-radius:5px;padding:1px 6px}
 .traffic-note{flex-basis:100%;font-size:11px;color:var(--muted)}
-.traffic-note:empty{display:none}
+.traffic-note{min-height:1.65em}
+.traffic-heading{flex:1 1 180px}
+.traffic-total .rate-pair{flex-wrap:nowrap}
+.traffic-total .rate{flex:1 1 0}
+@media(min-width:621px){
+  .traffic-total .rate-pair{width:330px}
+  .sources .service-latency{min-width:7ch}
+}
 .rate-pair{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .rate{display:flex;align-items:center;gap:7px;min-width:0;color:var(--blue)}
 .rate.rx{color:var(--ok)}
@@ -176,7 +189,11 @@ main>p{margin-top:24px}
   .traffic-total .rate .glyph{width:15px;height:15px}
   .traffic-total .rate-caption{font-size:10px;line-height:1.4}
   .traffic-total .rate bdi{font-size:12px;line-height:1.4}
-  .node.agent:not(.has-rates) .level{flex-wrap:wrap}
+  .summary{grid-template-columns:1fr;gap:3px}
+  .summary .state{text-align:start}
+  .traffic-heading{flex-basis:100%}
+  .node.agent .level{flex-direction:column;gap:2px}
+  .agent .level>span:last-child{max-width:100%;min-height:1.5em}
   .graph-col.vias .node{padding:6px 4px}
   .graph-col.vias .node strong{font-size:10.5px}
   .graph .sources .node strong{font-size:10.5px;overflow-wrap:normal}

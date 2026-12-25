@@ -11,6 +11,15 @@ import (
 
 var ErrStatusConflict = errors.New("status page changed or address in use")
 
+// LatestProxyCatalog is for editor choices only. Live health always uses the latest check.
+func (s *Store) LatestProxyCatalog(id, revision int64) (json.RawMessage, error) {
+	var meta string
+	err := s.db.QueryRow(`SELECT meta FROM checks WHERE monitor_id=? AND source_revision=?
+		AND CASE WHEN json_valid(meta) THEN json_array_length(meta,'$.nodes') > 0 END
+		ORDER BY at DESC,id DESC LIMIT 1`, id, revision).Scan(&meta)
+	return json.RawMessage(meta), err
+}
+
 func (s *Store) LatestStatusCheck(id, revision int64) (model.Check, error) {
 	var c model.Check
 	var meta string

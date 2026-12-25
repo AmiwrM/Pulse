@@ -1,9 +1,9 @@
 /* =========================================================================
    Pulse — single page control panel
    ========================================================================= */
-import { lineChart, sparkline } from './charts.js?v=40';
-import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=40';
-import { renderStatusAdmin } from './status-admin.js?v=40';
+import { lineChart, sparkline } from './charts.js?v=41';
+import { initI18n, getLang, setLang, translateDOM, translateText, latinize } from './i18n.js?v=41';
+import { renderStatusAdmin } from './status-admin.js?v=41';
 
 initI18n();
 
